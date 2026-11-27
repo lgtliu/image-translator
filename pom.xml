@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.2.0</version>
+        <relativePath/> <!-- lookup parent from repository -->
+    </parent>
+    <groupId>com.example</groupId>
+    <artifactId>demo1</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <name>image-translator</name>
+    <description>Spring Boot 图片翻译网站：OCR 识别 + 机器翻译 + 图片回写</description>
+    <url/>
+    <licenses>
+        <license/>
+    </licenses>
+    <developers>
+        <developer/>
+    </developers>
+    <scm>
+        <connection/>
+        <developerConnection/>
+        <tag/>
+        <url/>
+    </scm>
+    <properties>
+        <java.version>27</java.version>
+    </properties>
+    <dependencies>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+       <!--  thymeleaf
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-thymeleaf</artifactId>
+        </dependency>-->
+        <!-- 本地 Tess4J（离线兜底） -->
+        <dependency>
+            <groupId>net.sourceforge.tess4j</groupId>
+            <artifactId>tess4j</artifactId>
+            <version>5.3.0</version>
+        </dependency>
+        <!-- 本地 PP-OCRv6 ONNX 推理（默认 OCR 引擎，精度高于 Tess4J，零 Python/Paddle 依赖） -->
+        <dependency>
+            <groupId>net.dreamlu</groupId>
+            <artifactId>mica-ppocr-core</artifactId>
+            <version>0.1.0</version>
+        </dependency>
+        <!-- Spring Boot 4 的 webmvc starter 不再传递 Jackson，这里显式引入 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.microsoft.sqlserver</groupId>
+            <artifactId>mssql-jdbc</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <!-- P0-5 JVM 基线（内存优化方案 2）：堆固定不浮动、ZGC 消除
+                         humongous 大数组碎片、NMT/GC 日志用于分离堆涨与原生涨。
+                         注意：不要靠调大 -Xmx 掩盖问题——分配速率不变只会让 GC 更久。 -->
+                    <jvmArguments>-Xms2g -Xmx3g -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=512m -XX:+UseZGC -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=logs/ -Xlog:gc*:file=logs/gc.log:time,uptime,level,tags:filecount=5,filesize=20M -XX:NativeMemoryTracking=summary -Djava.awt.headless=true</jvmArguments>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

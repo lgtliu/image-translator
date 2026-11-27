@@ -1,0 +1,222 @@
+/*
+ * 图片翻译网站样式表
+ *
+ * 整体采用浅色主题：浅灰背景 + 白色卡片 + 蓝紫色强调色。
+ * 布局为「左侧操作栏 + 右侧结果区」两栏，窄屏（<900px）下自动折叠为单栏。
+ * 所有颜色、圆角、阴影都收敛到 :root 的 CSS 变量中，便于统一换肤。
+ */
+
+/* ============ 设计令牌（全局变量）============ */
+:root {
+    --bg: #f5f7fb;            /* 页面背景：浅灰蓝 */
+    --panel: #ffffff;         /* 卡片背景：纯白 */
+    --ink: #1c2333;           /* 主文字色：深蓝黑 */
+    --muted: #6b7488;         /* 次要文字色：灰蓝 */
+    --line: #e6e9f0;          /* 边框/分割线颜色 */
+    --accent: #3b5bdb;        /* 强调色：主按钮、链接、激活态 */
+    --accent-soft: #eef2ff;   /* 强调色的浅色底，用于 hover 和提示条 */
+    --ok: #16855b;            /* 成功状态：绿色 */
+    --warn: #b45309;          /* 警告状态：橙色（引擎降级时使用） */
+    --radius: 14px;           /* 卡片统一圆角 */
+    --shadow: 0 6px 24px rgba(29, 41, 71, .06);  /* 轻投影，营造层次感 */
+}
+
+/* border-box 让 padding/border 计入元素宽高，布局计算更直观 */
+* { box-sizing: border-box; }
+
+/* ============ 页面基础 ============ */
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    /* 优先使用系统字体，中文依次尝试微软雅黑、苹方，避免加载外部字体 */
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+/* 内容容器：限制最大宽度并水平居中，两侧留白 */
+.page { max-width: 1240px; margin: 0 auto; padding: 28px 24px 40px; }
+
+/* ============ 顶部标题区 ============ */
+.header {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 16px; margin-bottom: 24px;
+}
+.brand { display: flex; align-items: center; gap: 14px; }
+/* 品牌图标：渐变背景 + 居中文字「译」 */
+.brand-icon {
+    width: 46px; height: 46px; border-radius: 13px;
+    background: linear-gradient(135deg, #4c6ef5, #7048e8);
+    color: #fff; font-size: 22px; font-weight: 700;
+    display: grid; place-items: center;
+    box-shadow: 0 6px 16px rgba(76, 110, 245, .28);
+}
+.brand h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
+.brand p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+
+/* 引擎徽标：胶囊形状，超长文本省略显示 */
+.engine-badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 999px; padding: 7px 14px;
+    color: var(--muted); font-size: 12px; box-shadow: var(--shadow);
+    max-width: 46%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+/* 徽标前的小圆点：默认绿色表示模型正常 */
+.engine-badge .dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none;
+}
+/* JS 在降级模式下给徽标加 demo 类，圆点变橙 */
+.engine-badge.demo .dot { background: var(--warn); }
+
+/* ============ 主布局：左操作 + 右结果 ============ */
+/* 左栏固定 370px，右栏自适应占满剩余空间；start 对齐让两栏高度独立 */
+.layout { display: grid; grid-template-columns: 370px 1fr; gap: 20px; align-items: start; }
+/* 通用白色卡片 */
+.panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: var(--shadow); padding: 22px;
+}
+/* 带数字步骤标记的小标题 */
+.panel-title {
+    margin: 0 0 14px; font-size: 15px; font-weight: 650;
+    display: flex; align-items: center; gap: 9px;
+}
+.panel-title.second { margin-top: 26px; }
+.step {
+    width: 22px; height: 22px; border-radius: 7px; background: var(--accent-soft);
+    color: var(--accent); font-size: 12px; font-weight: 700;
+    display: inline-grid; place-items: center;
+}
+
+/* ============ 拖拽上传区 ============ */
+/* 虚线边框暗示「可投放区域」；outline:none 配合 :focus 自定义聚焦样式 */
+.drop-zone {
+    border: 1.8px dashed #c7d0e4; border-radius: 12px;
+    background: #fafbff; padding: 30px 16px; text-align: center;
+    cursor: pointer; transition: .18s ease; outline: none;
+}
+/* 鼠标悬停、键盘聚焦或拖拽经过时高亮（dragover 类由 JS 切换） */
+.drop-zone:hover, .drop-zone:focus, .drop-zone.dragover {
+    border-color: var(--accent); background: var(--accent-soft);
+}
+.drop-icon { color: var(--accent); margin-bottom: 8px; }
+.drop-title { margin: 0 0 4px; font-weight: 600; }
+.drop-title span { color: var(--accent); }
+.drop-hint { margin: 0; color: var(--muted); font-size: 12px; }
+
+/* ============ 已选文件信息条 ============ */
+.file-info {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    margin-top: 12px; padding: 9px 12px; border-radius: 9px;
+    background: var(--accent-soft); font-size: 12px;
+}
+/* 文件名过长时省略，避免撑破布局 */
+.file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-btn { border: 0; background: none; color: var(--accent); cursor: pointer; font-size: 12px; flex: none; }
+
+/* ============ 语言选择下拉框 ============ */
+.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+.field select {
+    /* appearance:none 隐藏原生箭头，改用内嵌 SVG 背景图作为下拉图标 */
+    appearance: none; border: 1px solid var(--line); border-radius: 9px;
+    background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7488' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 11px center;
+    padding: 10px 30px 10px 11px; color: var(--ink); font-size: 13px; cursor: pointer;
+}
+.field select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+
+/* ============ 主操作按钮 ============ */
+.primary-btn {
+    width: 100%; margin-top: 22px; padding: 12px; border: 0; border-radius: 10px;
+    background: var(--accent); color: #fff; font-size: 14px; font-weight: 650;
+    cursor: pointer; transition: .18s;
+}
+.primary-btn:hover:not(:disabled) { background: #304dcc; }
+/* 未上传图片时按钮置灰且不可点击 */
+.primary-btn:disabled { background: #c9d0e0; cursor: not-allowed; }
+
+/* ============ 状态提示条 ============ */
+.status {
+    margin-top: 14px; padding: 10px 12px; border-radius: 9px;
+    font-size: 12.5px; background: var(--accent-soft); color: var(--accent);
+}
+.status.error { background: #fff0f0; color: #c92a2a; }
+.status.success { background: #ebfbF4; color: var(--ok); }
+/* 降级提示：浅黄底 + 橙字，区别于普通状态 */
+.engine-note {
+    margin-top: 10px; padding: 10px 12px; border-radius: 9px;
+    background: #fff8e6; color: var(--warn); font-size: 12px;
+}
+
+/* ============ 原图 / 译文对比区 ============ */
+.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+/* min-width:0 防止图片内容撑破 grid 列宽 */
+.preview-box { min-width: 0; }
+.preview-label {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 12px; color: var(--muted); margin-bottom: 8px; min-height: 26px;
+}
+/* 固定最小高度让空状态也保持稳定；图片过大时区域内部滚动 */
+.preview-canvas {
+    border: 1px solid var(--line); border-radius: 11px; background: #fbfcff;
+    min-height: 300px; max-height: 460px; overflow: auto;
+    display: grid; place-items: center; padding: 10px;
+}
+/* 图片宽度不超出容器，高度自适应，保持原始比例 */
+.preview-canvas img { max-width: 100%; height: auto; border-radius: 6px; display: block; }
+.placeholder { color: #a3abbb; margin: 0; text-align: center; }
+
+/* ============ 下载按钮 ============ */
+.download-btn {
+    border: 1px solid var(--accent); background: #fff; color: var(--accent);
+    border-radius: 7px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+}
+.download-btn:disabled { border-color: var(--line); color: #b3bac9; cursor: not-allowed; }
+
+/* ============ 逐行翻译明细 ============ */
+.texts-section { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 18px; }
+.texts-title { margin: 0 0 12px; font-size: 14px; font-weight: 650; }
+.texts-title span { color: var(--muted); font-weight: 400; font-size: 12px; }
+/* 行数多时列表内部滚动，不把页面撑得过长 */
+.text-list { display: grid; gap: 8px; max-height: 230px; overflow-y: auto; }
+.text-item {
+    display: flex; gap: 10px; align-items: flex-start;
+    padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fcfdff;
+}
+.text-arrow { color: var(--accent); flex: none; font-weight: 700; }
+/* flex:1 让原文和译文各占一半；min-width:0 + break-word 保证长文本换行 */
+.text-original { color: var(--muted); min-width: 0; flex: 1; word-break: break-word; }
+.text-translated { font-weight: 600; min-width: 0; flex: 1; word-break: break-word; }
+
+/* ============ 页脚与工具类 ============ */
+footer { margin-top: 26px; text-align: center; color: #9aa2b2; font-size: 12px; }
+/* 通用隐藏类：JS 通过增删它来控制元素显隐，!important 确保覆盖其他显示规则 */
+.hidden { display: none !important; }
+
+/* ============ 任务进度条与取消按钮（阶段4，P1-06）============ */
+/* 主按钮下方：细进度条 + 取消按钮，任务模式下显示 */
+.progress {
+    height: 6px; border-radius: 3px; background: var(--accent-soft);
+    overflow: hidden; margin-bottom: 10px;
+}
+/* 填充宽度由 JS 按百分比设置，transition 让进度平滑推进 */
+.progress-fill {
+    height: 100%; width: 0; border-radius: 3px;
+    background: linear-gradient(90deg, #4c6ef5, #7048e8);
+    transition: width .4s ease;
+}
+/* 取消按钮：弱化为文字链接样式，与主按钮并排时不抢视觉 */
+.cancel-btn {
+    border: none; background: none; color: var(--muted);
+    font-size: 13px; cursor: pointer; padding: 6px 8px; text-decoration: underline;
+}
+.cancel-btn:hover { color: var(--warn); }
+
+/* ============ 响应式：窄屏折叠为单栏 ============ */
+@media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }   /* 操作区与结果区上下排列 */
+    .compare { grid-template-columns: 1fr; }  /* 原图与译文上下排列 */
+    .header { flex-direction: column; align-items: flex-start; }
+}

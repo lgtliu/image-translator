@@ -1,0 +1,28 @@
+# 英文断词扩展词表（第三批）
+# 每行一个小写英文单词；# 开头的行为注释。应用启动时与内置词表合并。
+# 当 OCR 把新品类词汇识别成粘连串时，把该词加到这里即可，无需改代码。
+waterproof
+portable
+wireless
+bluetooth
+charger
+charging
+headphone
+headphones
+speaker
+speakers
+camera
+smart
+mini
+compact
+durable
+lightweight
+travel
+outdoor
+indoor
+children
+adults
+toy
+toys
+gift
+gifts
