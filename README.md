@@ -24,6 +24,27 @@ Spring Boot 图片文字翻译系统：**OCR 识别 → 机器翻译 → 无损�
 5. **擦除后处理**：`InpaintGate` 只评价被修复改动的像素并算残留率，超阈值重擦；`fogBalance` 用归一化卷积目标场做低频雾校正，带字缝基准闸，填充本来就对就不动
 6. **翻译**：语言判定 + 术语表建议 + 译文回检（术语缺失、条数不符、跨行重复都有兜底）
 7. **中文回填**：字号受原行高封顶、按槽位折行、胶囊内不溢出，按原图格式与质量导出
+8. **可编辑导出**：回填结果不是烧死的像素。擦除后的底图与逐块绘制参数（坐标、译文、字号、颜色、对齐）一起返回，用户改词、改字号后由服务端在底图上整体重画并重新导出
+
+## 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 健康检查与已装 OCR 语言 |
+| GET | `/api/config` | 前端初始化配置（语言、引擎、任务开关） |
+| POST | `/api/translate` | 上传图片翻译，返回结果图地址、逐行明细、`edit` 可编辑会话 |
+| GET | `/api/translate/{id}/image` | 取结果图 PNG |
+| GET | `/api/edits/{editId}` | 取可编辑会话（底图地址 + 文本块） |
+| GET | `/api/edits/{editId}/base` | 取擦除后的底图 |
+| POST | `/api/edits/{editId}/render` | 提交块补丁（改词 / 改字号 / 隐藏）并重绘，返回新图 |
+
+`POST /api/edits/{editId}/render` 请求体：
+
+```json
+{ "blocks": [ { "id": "b0", "text": "改过的标题", "fontSize": 100, "visible": true } ] }
+```
+
+三个字段都可选：只传 `text` 就是改词，只传 `fontSize` 就是调字号，都不传按原样重绘。重绘从底图开始，改回原译文等于撤销。
 
 ## 快速开始
 
@@ -68,6 +89,7 @@ src/main/java/com/example/demo/
 ├── config/       配置绑定（OCR / LaMa / refine / layout / translation）
 ├── controller/   REST 与页面入口
 ├── inpaint/      RefinedEraser（擦除与后处理）、InpaintGate（残留率评分）
+├── edit/         可编辑会话（底图 + 文本块）与在底图上重绘
 ├── layout/       版面分析、槽位排版、文字绘制
 ├── service/      识别 / 擦除 / 翻译 / 回填主链路与各引擎实现
 ├── translate/    译文前处理、术语校验、后处理
@@ -82,6 +104,7 @@ docs/              算法说明与精度优化记录
 ## 文档
 
 - `docs/图片文字无损擦除-算法说明.md` —— 擦除策略分路、`fogBalance` 设计、被否决方案与边界
+- `docs/译文可编辑-实现说明.md` —— 底图与文本块的数据流、重绘规则、接口与会话约束
 - `docs/文字识别精度与排版优化.md`、`docs/文字识别精度与排版优化-第三批.md` —— 识别批次与版面改造记录
 
 ## 许可

@@ -171,6 +171,28 @@ public class TextBlockBuilder {
         if (effective <= 2 && confidence < 0.7 && !containsVowel(text)) {
             return true;
         }
+
+        /*
+         * 判据四（重复笔画 / 纯符号图标）：置信度不设门槛。
+         * 图标、花纹、装饰点画被识别成「Ww」「ww」「0_0」时，PP-OCR 对重复笔画
+         * 往往给出很高置信度（实测 0.8+），判据三的置信度门槛拦不住，这些串会被
+         * 当成正文送翻，渲染出一段莫名其妙的文字盖住图标。
+         * 只看两种形状，避免误杀正常短标签（VS、OK、24、3D 都不命中）：
+         * - 忽略大小写后所有字母都相同（Ww / ww / OOO）；
+         * - 不含任何字母却含非数字符号（0_0 / // / ••）。
+         */
+        if (effective <= 4) {
+            String letters = text.replaceAll("[^A-Za-z]", "");
+            boolean noLetter = letters.isEmpty();
+            boolean repeatedLetter = !noLetter
+                    && letters.toLowerCase().chars().distinct().count() == 1
+                    && letters.length() >= 2;
+            boolean symbolJunk = noLetter && text.chars()
+                    .anyMatch(c -> !Character.isLetterOrDigit(c) && !Character.isSpaceChar(c));
+            if (repeatedLetter || symbolJunk) {
+                return true;
+            }
+        }
         return false;
     }
 

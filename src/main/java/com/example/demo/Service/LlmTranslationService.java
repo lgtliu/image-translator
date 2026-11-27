@@ -181,8 +181,31 @@ public class LlmTranslationService {
                 }
                 offset += batch.size();
             }
-            log.info("模型翻译完成：{} 行（需翻译 {} 行 / {} 批），引擎={} ({})",
-                    result.size(), pending.size(), batches.size(), model, engine);
+            // C 类修复：空译文 / 未翻译行单行重试。模型对个别行偶发返回空串或原样吐回
+            // （常见于固定搭配、全大写标题、撇号词），同一批里重试往往复现同样结果；
+            // 单行请求没有「多行合并」问题，模型面对唯一一行时翻译成功率高得多。
+            // lenient 模式下整批失败留下的 null 也会走到这里，成为比词典更细的一层兜底。
+            List<Integer> retryTargets = new ArrayList<>();
+            for (int k = 0; k < pending.size(); k++) {
+                String value = result.get(translateIndexes.get(k));
+                if (value == null || value.isBlank() || looksUntranslated(value, targetLang)) {
+                    retryTargets.add(k);
+                }
+            }
+            for (int k : retryTargets) {
+                try {
+                    String retried = sendChunk(List.of(pending.get(k)), sourceLang, targetLang,
+                            baseUrl, apiKey, model, hints).get(0);
+                    if (retried != null && !retried.isBlank() && !looksUntranslated(retried, targetLang)) {
+                        result.set(translateIndexes.get(k), retried);
+                        log.info("空/未翻译单行重试成功：{} -> {}", pending.get(k), retried);
+                    }
+                } catch (Exception e) {
+                    log.warn("单行重试失败（{}），交由上层词典兜底：{}", pending.get(k), e.getMessage());
+                }
+            }
+            log.info("模型翻译完成：{} 行（需翻译 {} 行 / {} 批，单行重试 {} 行），引擎={} ({})",
+                    result.size(), pending.size(), batches.size(), retryTargets.size(), model, engine);
         } else {
             log.info("模型翻译跳过：{} 行均无需翻译（纯符号或已是目标语言），引擎={}", result.size(), engine);
         }

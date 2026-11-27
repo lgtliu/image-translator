@@ -137,7 +137,8 @@ class FirstBatchRegressionTest {
                 new ImageTranslationPipeline(stubOcr, stubTranslation, renderService,
                         createLayoutEngine(), new com.example.demo.translate.TranslationValidator(),
                         new com.example.demo.config.TranslationProperties(),
-                        resultStore, new com.example.demo.config.AppProperties());
+                        resultStore, new com.example.demo.config.AppProperties(),
+                        new com.example.demo.edit.EditSessionStore());
 
         TranslateResponse response = pipeline.translate(toMultipart(source), "auto", "zh-CN");
 
@@ -182,11 +183,17 @@ class FirstBatchRegressionTest {
         assertEquals("Real Gift Inside... Keep Opening.",
                 refiner.normalizeText("RealGiftInside...KeepOpening."));
         assertEquals("6 Layers of Suspense", refiner.normalizeText("6Layers of Suspense"));
-        assertEquals("Best friends, siblings, coworkers&chaos makers.",
+        assertEquals("Best friends, siblings, coworkers & chaos makers.",
                 refiner.normalizeText("Bestfriends,siblings,cowo orkers&chaosmakers."));
         // 扩展词表来自 classpath:ocr-common-words.txt，新增词汇无需改代码
         assertEquals("Waterproof Bluetooth Speaker",
                 refiner.normalizeText("WaterproofBluetoothSpeaker"));
+        // 第四批（B 类）：词表补充后拆开详情图里的粘连串
+        assertEquals("Reusable fun for the next victim.",
+                refiner.normalizeText("Reusablefunfor thenextvictim."));
+        // 图标边缘带进文字的装饰符号要剥掉
+        assertEquals("Swap Laugh", refiner.normalizeText("Swap Laugh<"));
+        assertEquals("Repeat!", refiner.normalizeText("_Repeat!"));
     }
 
     // ==================== 辅助方法 ====================

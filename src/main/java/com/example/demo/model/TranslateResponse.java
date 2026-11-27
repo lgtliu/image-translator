@@ -24,6 +24,8 @@ import java.util.Map;
  * @param warnings         告警列表（方案表5）：擦除复核、译文回检等可复核项的中文说明
  * @param needsReview      是否存在需人工复核的结果（如某块擦除失败保留了原文）
  * @param timings          各阶段耗时统计（毫秒），键为阶段名（DECODE/LAYOUT/...）
+ * @param edit             可编辑会话：底图地址 + 带坐标的文本块，用于改词、改字号后重新导出；
+ *                         未产出文本块时为 null
  */
 public record TranslateResponse(
         String image,
@@ -35,7 +37,8 @@ public record TranslateResponse(
         String detectedLanguage,
         List<String> warnings,
         boolean needsReview,
-        Map<String, Long> timings) {
+        Map<String, Long> timings,
+        EditInfo edit) {
 
     /** 紧凑构造器：null 值兜底为空集合，避免前端读到 null。 */
     public TranslateResponse {
@@ -50,6 +53,6 @@ public record TranslateResponse(
                              String sourceLang, String targetLang,
                              String message, String detectedLanguage) {
         this(image, lines, engine, sourceLang, targetLang, message, detectedLanguage,
-                List.of(), false, Map.of());
+                List.of(), false, Map.of(), null);
     }
 }

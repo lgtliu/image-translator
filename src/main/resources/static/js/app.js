@@ -55,7 +55,8 @@
     const state = {
         config: null, phase: State.IDLE,
         file: null, result: null,
-        jobId: null, pollTimer: null
+        jobId: null, pollTimer: null,
+        edit: null
     };
 
     /** 集中缓存所有需要操作的 DOM 节点，避免反复 querySelector。 */
@@ -70,6 +71,8 @@
         originalBox: $('originalBox'), resultBox: $('resultBox'),
         downloadBtn: $('downloadBtn'),
         textsSection: $('textsSection'), textList: $('textList'), lineCount: $('lineCount'),
+        editorSection: $('editorSection'), editorList: $('editorList'),
+        editorCount: $('editorCount'), applyEditBtn: $('applyEditBtn'),
         engineBadge: $('engineBadge'), engineText: $('engineText')
     };
 
@@ -279,10 +282,13 @@
     function resetResult() {
         state.result = null;
         state.jobId = null;
+        state.edit = null;
         els.resultBox.innerHTML = '<p class="placeholder">翻译后显示在这里</p>';
         els.downloadBtn.disabled = true;
         els.textsSection.classList.add('hidden');
         els.textList.innerHTML = '';
+        els.editorSection.classList.add('hidden');
+        els.editorList.innerHTML = '';
         els.engineNote.classList.add('hidden');
         setProgress(0);
     }
@@ -457,6 +463,8 @@
         img.alt = '翻译结果';
         els.resultBox.appendChild(img);
         renderLines(lines);
+        // 可编辑会话：底图 + 文本块；后端未产出块时（如全是同语种行）隐藏编辑区
+        renderEditor(data.edit);
 
         // 检测语言提示
         const detected = data.detectedLanguage ? '（自动检测源语言：' + data.detectedLanguage + '）' : '';
@@ -515,6 +523,121 @@
         // 没有识别到任何文字时整个明细区隐藏
         els.textsSection.classList.toggle('hidden', lines.length === 0);
     }
+
+    // ---------- 译文编辑 ----------
+
+    /**
+     * 渲染译文编辑面板。
+     *
+     * 每块一行：原文（只读对照）+ 可改的译文 textarea + 字号 + 显示勾选。
+     * 块 id 存在 data-block-id 上，提交补丁时据此回指；坐标不动——
+     * 改坐标会让文字跑到别人的框里，属于另一件事。
+     */
+    function renderEditor(edit) {
+        state.edit = edit || null;
+        els.editorList.innerHTML = '';
+        if (!edit || !edit.blocks || edit.blocks.length === 0) {
+            els.editorSection.classList.add('hidden');
+            return;
+        }
+        els.editorCount.textContent = '(' + edit.blocks.length + ' 块)';
+        edit.blocks.forEach((block) => {
+            const item = document.createElement('div');
+            item.className = 'editor-item';
+            item.dataset.blockId = block.id;
+
+            const head = document.createElement('div');
+            head.className = 'editor-head';
+            head.textContent = block.original || '（未识别到原文）';
+
+            const row = document.createElement('div');
+            row.className = 'editor-row';
+
+            const text = document.createElement('textarea');
+            text.className = 'editor-text';
+            text.rows = 2;
+            text.value = block.text || '';
+
+            const sizeWrap = document.createElement('label');
+            sizeWrap.className = 'editor-size';
+            sizeWrap.textContent = '字号';
+            const size = document.createElement('input');
+            size.type = 'number';
+            size.className = 'editor-font';
+            size.min = '6';
+            size.max = '200';
+            size.step = '1';
+            size.value = Math.round(block.fontSize || 12);
+            sizeWrap.appendChild(size);
+
+            const visWrap = document.createElement('label');
+            visWrap.className = 'editor-visible';
+            const vis = document.createElement('input');
+            vis.type = 'checkbox';
+            vis.className = 'editor-check';
+            vis.checked = block.visible !== false;
+            visWrap.append(vis, document.createTextNode('显示'));
+
+            row.append(text, sizeWrap, visWrap);
+            item.append(head, row);
+            els.editorList.appendChild(item);
+        });
+        els.editorSection.classList.remove('hidden');
+    }
+
+    /** 收集编辑面板上的全部修改，组装成后端要的补丁数组。 */
+    function collectPatches() {
+        const patches = [];
+        els.editorList.querySelectorAll('.editor-item').forEach((item) => {
+            const text = item.querySelector('.editor-text');
+            const font = item.querySelector('.editor-font');
+            const check = item.querySelector('.editor-check');
+            const fontSize = parseFloat(font.value);
+            patches.push({
+                id: item.dataset.blockId,
+                text: text.value,
+                fontSize: Number.isFinite(fontSize) ? fontSize : null,
+                visible: check.checked
+            });
+        });
+        return patches;
+    }
+
+    /**
+     * 提交修改并重绘。
+     *
+     * 服务端在「擦除后的底图」上整体重画，所以每次编辑都是一次干净的重新导出，
+     * 不会像在成图上补画那样越描越粗；改回原译文等于撤销。
+     */
+    els.applyEditBtn.addEventListener('click', async () => {
+        if (!state.edit || !state.edit.editId) return;
+        els.applyEditBtn.disabled = true;
+        try {
+            const res = await safeFetch('/api/edits/' + state.edit.editId + '/render', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ blocks: collectPatches() })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw friendlyError(data, res.status);
+
+            // 新图替换预览；state.result 同步更新，下载按钮拿到的是编辑后的版本
+            state.result = Object.assign({}, state.result, { image: data.image });
+            els.resultBox.innerHTML = '';
+            const img = document.createElement('img');
+            img.src = data.image;
+            img.alt = '翻译结果（已编辑）';
+            els.resultBox.appendChild(img);
+
+            // 用服务端回写的实际字号刷新表单：超出框容量时字号会自动降下来
+            renderEditor(Object.assign({}, state.edit, { blocks: data.blocks }));
+            showStatus('已按修改重新生成，共 ' + (data.blocks || []).length + ' 块', 'success');
+        } catch (e) {
+            showStatus('重新生成失败：' + e.message, 'error');
+        } finally {
+            els.applyEditBtn.disabled = false;
+        }
+    });
 
     // ---------- 下载 ----------
 

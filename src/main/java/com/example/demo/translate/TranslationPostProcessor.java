@@ -94,7 +94,24 @@ public final class TranslationPostProcessor {
             return text;
         }
         // 模型已经用了推荐译法的主干词：保留模型措辞，不强行替换
-        return containsAnyKeyWord(text, suggestion) ? text : suggestion;
+        if (containsAnyKeyWord(text, suggestion)) {
+            /*
+             * 但「主干词 + 少量重复字符」是拆行翻译的典型病（C 类）：WORLD'S 译
+             * 「全世界最」后，OKAYEST PERSON 被模型补上「最」译成「最凑合的人」，
+             * 上下行连读成「全世界最最凑合的人」。译文只比建议主干多出 ≤2 个字符、
+             * 且主干全文都在译文里时，直接采用建议译法消除跨行重复；多出内容较多
+             * （模型自行补充说明）时仍保留模型措辞。
+             */
+            String main = suggestion.replaceAll("（[^）]*）", "").trim();
+            if (!main.isEmpty() && text.contains(main)
+                    && text.length() > main.length()
+                    && text.length() - main.length() <= 2) {
+                return suggestion;
+            }
+            return text;
+        }
+        // 译文完全没用主干词：模型没遵守术语表，直接采用建议译法
+        return suggestion;
     }
 
     /**

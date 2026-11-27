@@ -8,6 +8,7 @@ import com.example.demo.layout.LayoutEngine;
 import com.example.demo.layout.OcrBlock;
 import com.example.demo.model.OcrDetection;
 import com.example.demo.model.OcrLine;
+import com.example.demo.model.EditInfo;
 import com.example.demo.model.TranslatedLine;
 import com.example.demo.model.TranslateResponse;
 import com.example.demo.model.TranslationOutcome;
@@ -78,6 +79,8 @@ public class ImageTranslationPipeline {
     private final AppProperties appProperties;
     /** 结果图仓库：响应只带下载地址，不再内嵌 Base64 Data URL（P0-3）。 */
     private final ResultImageStore resultImageStore;
+    /** 可编辑会话仓库：保存擦除后的底图与文本块，供用户改词、改字号后重绘。 */
+    private final com.example.demo.edit.EditSessionStore editSessionStore;
 
     /** 并发闸门：进入闸门的票据（并发 + 排队），超出直接 429。 */
     private final Semaphore entrySlots;
@@ -91,7 +94,8 @@ public class ImageTranslationPipeline {
                                     TranslationValidator translationValidator,
                                     TranslationProperties translationProperties,
                                     ResultImageStore resultImageStore,
-                                    AppProperties appProperties) {
+                                    AppProperties appProperties,
+                                    com.example.demo.edit.EditSessionStore editSessionStore) {
         this.ocrService = ocrService;
         this.translationService = translationService;
         this.renderService = renderService;
@@ -100,6 +104,7 @@ public class ImageTranslationPipeline {
         this.translationProperties = translationProperties;
         this.resultImageStore = resultImageStore;
         this.appProperties = appProperties;
+        this.editSessionStore = editSessionStore;
         this.entrySlots = new Semaphore(
                 Math.max(1, appProperties.getTranslateMaxConcurrent()
                         + Math.max(0, appProperties.getTranslateMaxQueued())));
@@ -357,8 +362,8 @@ public class ImageTranslationPipeline {
         // 第 4 步：把译文回写到图片上（INPAINT + RENDER，使用同一个 sourceImage，位置信息才对得上）
         stageStart = System.currentTimeMillis();
         report(progress, "INPAINT", 70);
-        ImageRenderService.RenderOutcome outcome =
-                renderService.renderDetailed(sourceImage, renderLines, renderTexts, target);
+        ImageRenderService.EditableOutcome outcome =
+                renderService.renderEditable(sourceImage, renderLines, renderTexts, target);
         BufferedImage result = outcome.image();
         // 擦除门禁告警透传（方案 3.2）：「3 处擦除需复核」等提示由此进入响应
         warnings.addAll(outcome.warnings());
@@ -404,9 +409,25 @@ public class ImageTranslationPipeline {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ImageIO.write(result, "png", out);
             String resultId = resultImageStore.put(out.toByteArray());
+
+            /*
+             * 可编辑会话：把「擦除后未写字的底图」与逐块绘制参数存起来。
+             * 用户改词、改字号时，服务端在这张底图上整体重画——
+             * 结果图不是烧死的像素，任何一次修改都能重新导出。
+             */
+            EditInfo editInfo = null;
+            if (!outcome.blocks().isEmpty()) {
+                ByteArrayOutputStream baseOut = new ByteArrayOutputStream();
+                ImageIO.write(outcome.base(), "png", baseOut);
+                com.example.demo.edit.EditSessionStore.Session session = editSessionStore.create(
+                        baseOut.toByteArray(), result.getWidth(), result.getHeight(), target,
+                        outcome.blocks());
+                editInfo = new EditInfo(session.id(), "/api/edits/" + session.id() + "/base",
+                        result.getWidth(), result.getHeight(), target, outcome.blocks());
+            }
             response = new TranslateResponse(resultImageStore.url(resultId), details, engineName,
                     source, target, message, detectedLabel,
-                    List.copyOf(warnings), !outcome.warnings().isEmpty(), timings);
+                    List.copyOf(warnings), !outcome.warnings().isEmpty(), timings, editInfo);
         } catch (IOException e) {
             throw new ApiException("生成结果图片失败: " + e.getMessage(), e);
         }

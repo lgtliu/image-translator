@@ -124,6 +124,17 @@
                 <h3 class="texts-title">识别与翻译明细 <span id="lineCount"></span></h3>
                 <div class="text-list" id="textList"></div>
             </div>
+
+            <!--
+              译文编辑区：后端返回的图不是烧死的像素，而是「擦除后的底图 + 带坐标的文本块」。
+              这里按块列出译文与字号，改完点「应用并重新生成」，服务端在底图上重画。
+            -->
+            <div class="editor-section hidden" id="editorSection">
+                <h3 class="texts-title">译文编辑 <span id="editorCount"></span></h3>
+                <p class="editor-hint">改词或调字号后点「应用并重新生成」，图片会按新文字重画；清空译文则让该处留白。字号超出框能容纳的大小时会自动适配。</p>
+                <div class="editor-list" id="editorList"></div>
+                <button class="primary-btn" id="applyEditBtn" type="button">应用并重新生成</button>
+            </div>
         </section>
     </main>
 

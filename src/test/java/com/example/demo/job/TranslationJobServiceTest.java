@@ -57,7 +57,8 @@ class TranslationJobServiceTest {
     private static ImageTranslationPipeline stubPipeline(ProgressScript script) {
         // 业务依赖传 null：桩不触碰任何真实服务；闸门与结果仓库用真实空实现
         return new ImageTranslationPipeline(null, null, null, null, null, null,
-                new ResultImageStore(), new com.example.demo.config.AppProperties()) {
+                new ResultImageStore(), new com.example.demo.config.AppProperties(),
+                new com.example.demo.edit.EditSessionStore()) {
             @Override
             public TranslateResponse translate(org.springframework.web.multipart.MultipartFile file,
                                                String sourceLang, String targetLang,

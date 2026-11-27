@@ -118,6 +118,24 @@ class LayoutV2Test {
     }
 
     @Test
+    @DisplayName("B 类：高置信度的重复笔画/纯符号图标串也要丢弃")
+    void iconNoiseFilteredAtHighConfidence() {
+        Rectangle imageBounds = new Rectangle(0, 0, 1254, 1254);
+        assertTrue(BUILDER.isIconNoise(line("Ww", new Rectangle(200, 300, 40, 24), 0.95f), imageBounds),
+                "Ww 是图标重复笔画，置信度高也不能当正文");
+        assertTrue(BUILDER.isIconNoise(line("ww", new Rectangle(200, 300, 40, 24), 0.88f), imageBounds),
+                "ww 同上");
+        assertTrue(BUILDER.isIconNoise(line("0_0", new Rectangle(200, 300, 60, 24), 0.9f), imageBounds),
+                "0_0 无字母含下划线，是装饰不是文字");
+        assertFalse(BUILDER.isIconNoise(line("VS", new Rectangle(400, 500, 60, 40), 0.95f), imageBounds),
+                "VS 是两个不同字母，属正常标签");
+        assertFalse(BUILDER.isIconNoise(line("24", new Rectangle(400, 500, 60, 40), 0.95f), imageBounds),
+                "纯数字无符号是正常规格标签");
+        assertFalse(BUILDER.isIconNoise(line("3D", new Rectangle(400, 500, 60, 40), 0.95f), imageBounds),
+                "3D 是正常字符串");
+    }
+
+    @Test
     @DisplayName("S8 块级语言判定：英文块判 eng、中文块判 chi_sim、混排判 mixed")
     void scriptDetectionPerBlock() {
         OcrBlock eng = new OcrBlock("b0", List.of(

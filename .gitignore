@@ -39,4 +39,5 @@ build/
 /tessdata/
 /.workbuddy/
 /.screenshots/
+/.awb/
 *.class

@@ -17,6 +17,9 @@ import java.util.List;
  */
 public final class TextBudgetSplitter {
 
+    /** 单段最少字符数，避免切出「是」这类单字行。 */
+    private static final int MIN_CHARS_PER_SEGMENT = 2;
+
     private TextBudgetSplitter() {
     }
 
@@ -46,17 +49,27 @@ public final class TextBudgetSplitter {
         for (Double weight : weights) {
             total += safeWeight(weight);
         }
-        List<String> parts = new ArrayList<>(weights.size());
+        int n = weights.size();
+        /*
+         * 每段至少 2 个字符：按行高切分时窄行只分到「是」这种单字，视觉上像掉字。
+         * 文本总长不足 2×段数时退化为“每段 1 字”，避免把字强行吞掉。
+         */
+        boolean enough = value.length() >= MIN_CHARS_PER_SEGMENT * n;
+        int minChars = enough ? MIN_CHARS_PER_SEGMENT : 1;
+        List<String> parts = new ArrayList<>(n);
         int cursor = 0;
-        for (int i = 0; i < weights.size(); i++) {
-            int end = (i == weights.size() - 1)
+        for (int i = 0; i < n; i++) {
+            int remainingSegments = n - 1 - i;
+            int maxEnd = value.length() - remainingSegments * minChars;
+            int end = (i == n - 1)
                     ? value.length()
-                    : Math.min(value.length(),
-                            cursor + Math.max(1, (int) Math.round(value.length() * safeWeight(weights.get(i)) / total)));
+                    : Math.min(maxEnd,
+                            cursor + Math.max(minChars,
+                                    (int) Math.round(value.length() * safeWeight(weights.get(i)) / total)));
             int cut = end;
             if (end < value.length()) {
                 int breakpoint = lastBreak(value, cursor, end);
-                if (breakpoint > cursor) {
+                if (breakpoint > cursor + minChars - 1) {
                     cut = breakpoint;
                 }
             }

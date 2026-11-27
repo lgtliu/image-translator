@@ -40,6 +40,19 @@ public class RefineProperties {
     /** 光滑背景判定阈值（环带 RGB 标准差均值） */
     private double smoothRingStd = 6.5;
 
+    /**
+     * 「调和 + LaMa」软融合的面积上限（像素²）。
+     *
+     * <p>软融合用调和解（Laplace 边界插值）覆盖「局部方差低」的像素，在墙面、渐变底上
+     * 效果最好；但大块标题压在照片/散景上时，插值解是一整片边界色，叠上去就是一块
+     * 肉眼可见的浅色雾斑（详情-1 标题右侧、详情-5 天花板区域）。超过该面积一律只保留
+     * LaMa 重建 + harmonize 色调对齐，不叠调和层。</p>
+     */
+    private int harmonicBlendMaxArea = 18000;
+
+    /** 软融合允许的边界粗糙度上限：环带外侧纹理像素占比更高说明压着人物/头发，禁止插值覆盖 */
+    private double harmonicBlendMaxRoughness = 0.25;
+
     /** 原生推理窗口边长（模型动态尺寸，512 与训练分辨率一致） */
     private int windowSize = 512;
 
@@ -65,6 +78,10 @@ public class RefineProperties {
     public void setFlatMaxHeight(int v) { this.flatMaxHeight = v; }
     public double getSmoothRingStd() { return smoothRingStd; }
     public void setSmoothRingStd(double v) { this.smoothRingStd = v; }
+    public int getHarmonicBlendMaxArea() { return harmonicBlendMaxArea; }
+    public void setHarmonicBlendMaxArea(int v) { this.harmonicBlendMaxArea = v; }
+    public double getHarmonicBlendMaxRoughness() { return harmonicBlendMaxRoughness; }
+    public void setHarmonicBlendMaxRoughness(double v) { this.harmonicBlendMaxRoughness = v; }
     public int getWindowSize() { return windowSize; }
     public void setWindowSize(int v) { this.windowSize = v; }
     public int getWindowStride() { return windowStride; }

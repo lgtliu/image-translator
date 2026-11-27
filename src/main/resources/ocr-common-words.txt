@@ -26,3 +26,27 @@ toy
 toys
 gift
 gifts
+# 第四批：拆开详情图里的常用粘连连（Reusablefunfor / thenextvictim）
+reusable
+fun
+next
+victim
+swap
+laugh
+repeat
+reveal
+reset
+ready
+again
+seconds
+inside
+think
+real
+office
+parties
+party
+surprise
+surprising
+experience
+unboxing
+layers

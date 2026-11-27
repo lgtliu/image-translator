@@ -190,6 +190,36 @@ body {
 .text-original { color: var(--muted); min-width: 0; flex: 1; word-break: break-word; }
 .text-translated { font-weight: 600; min-width: 0; flex: 1; word-break: break-word; }
 
+/* ============ 译文编辑区 ============ */
+/* 翻译结果不是烧死的像素：这里按文本块改词、改字号，服务端在底图上重画 */
+.editor-section { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 18px; }
+.editor-hint { margin: -4px 0 12px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.editor-list { display: grid; gap: 8px; max-height: 300px; overflow-y: auto; }
+.editor-item {
+    padding: 9px 11px; border: 1px solid var(--line);
+    border-radius: 9px; background: #fcfdff;
+}
+/* 原文只读对照：截断显示，不抢译文输入的注意力 */
+.editor-head {
+    color: var(--muted); font-size: 12px; margin-bottom: 6px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.editor-row { display: flex; gap: 8px; align-items: flex-start; }
+/* 译文输入框吃掉剩余宽度；尺寸固定，避免长句把字号输入挤没 */
+.editor-text {
+    flex: 1; min-width: 0; resize: vertical; padding: 7px 9px;
+    border: 1px solid var(--line); border-radius: 7px;
+    font: inherit; font-size: 13px; line-height: 1.45; background: #fff;
+}
+.editor-size, .editor-visible {
+    flex: none; display: flex; align-items: center; gap: 4px;
+    color: var(--muted); font-size: 12px; white-space: nowrap;
+}
+.editor-font {
+    width: 56px; padding: 6px 6px; border: 1px solid var(--line);
+    border-radius: 7px; font-size: 12px; background: #fff;
+}
+
 /* ============ 页脚与工具类 ============ */
 footer { margin-top: 26px; text-align: center; color: #9aa2b2; font-size: 12px; }
 /* 通用隐藏类：JS 通过增删它来控制元素显隐，!important 确保覆盖其他显示规则 */

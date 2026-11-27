@@ -225,6 +225,42 @@ class LlmTranslationServiceTest {
     }
 
     @Test
+    @DisplayName("C 类：空译文行触发单行重试，重试成功则覆盖原空值")
+    void blankItemRetriedIndividually() throws Exception {
+        List<String> texts = List.of("Secret Santa", "Predictable");
+        // 第一批：Secret Santa 返回空串（finish 的术语兜底对空串不生效）；
+        // 单行重试返回正常译文
+        try (Stub stub = new Stub(i -> i == 0
+                ? new StubResponse(200, arr("", "可预测的"))
+                : new StubResponse(200, arr("匿名互赠")))) {
+
+            List<String> result = service(stub.baseUrl())
+                    .translateCloud(texts, "eng", "zh-CN").translations();
+
+            assertEquals(2, result.size());
+            assertEquals("匿名互赠", result.get(0), "空译文应被单行重试结果覆盖");
+            assertEquals("可预测的", result.get(1));
+            assertEquals(2, stub.requestCount(), "只应额外发起 1 次单行重试");
+        }
+    }
+
+    @Test
+    @DisplayName("C 类：非术语表词条原样吐回（未翻译）时同样触发单行重试")
+    void untranslatedItemRetriedIndividually() throws Exception {
+        List<String> texts = List.of("Flux Blorp Kit");
+        try (Stub stub = new Stub(i -> i == 0
+                ? new StubResponse(200, arr("Flux Blorp Kit"))
+                : new StubResponse(200, arr("炫光套件")))) {
+
+            List<String> result = service(stub.baseUrl())
+                    .translateCloud(texts, "eng", "zh-CN").translations();
+
+            assertEquals(List.of("炫光套件"), result, "原样吐回的行应被单行重试覆盖");
+            assertEquals(2, stub.requestCount());
+        }
+    }
+
+    @Test
     @DisplayName("跨批一致性：前批确立的术语译法进入后批 system 提示")
     void consistencyHintsAddedToLaterBatch() throws Exception {
         List<String> texts = new ArrayList<>();

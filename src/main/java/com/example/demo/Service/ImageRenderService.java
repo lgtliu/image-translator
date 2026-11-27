@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.config.LamaProperties;
 import com.example.demo.config.LayoutProperties;
+import com.example.demo.edit.EditableBlock;
 import com.example.demo.inpaint.InpaintGate;
 import com.example.demo.inpaint.InpaintReport;
 import com.example.demo.inpaint.RefinedEraser;
@@ -106,6 +107,23 @@ public class ImageRenderService {
     }
 
     /**
+     * 可编辑渲染结果：除成图外，还带上「擦除后的底图」与逐块绘制参数。
+     *
+     * <p>底图是原文已擦除、译文尚未绘制的版本。它与文本块一起构成可编辑会话，
+     * 用户改词或改字号时，服务端以底图为画布整体重绘，而不是在成图上反复描字。</p>
+     *
+     * @param image     回写后的成图
+     * @param base      擦除后、未绘制译文的底图（与成图同尺寸）
+     * @param blocks    实际绘制的文本块（id、坐标、译文、实际字号、颜色、对齐）
+     * @param warnings  面向用户的告警列表
+     * @param skipCount 因擦除失败保留原文、未绘制译文的行数
+     */
+    public record EditableOutcome(BufferedImage image, BufferedImage base,
+                                  List<EditableBlock> blocks, List<String> warnings,
+                                  int skipCount) {
+    }
+
+    /**
      * 把译文逐行回写到图片上（带告警汇总），返回渲染结果。
      *
      * <p>内存优化 P1-2：入口只创建<b>唯一一张</b>工作图（原图副本），
@@ -114,6 +132,19 @@ public class ImageRenderService {
      */
     public RenderOutcome renderDetailed(BufferedImage source, List<OcrLine> lines,
                                         List<String> translations, String targetLang) {
+        EditableOutcome outcome = renderEditable(source, lines, translations, targetLang);
+        return new RenderOutcome(outcome.image(), outcome.warnings(), outcome.skipCount());
+    }
+
+    /**
+     * 与 {@link #renderDetailed} 同一套流程，额外产出底图与可编辑文本块。
+     *
+     * <p>绘制阶段顺手把「画到哪个框、用了多大字号、什么颜色、什么对齐」记进
+     * {@link EditableBlock}，因此后续重绘拿同一份参数就能画出一样的图——
+     * 不需要从像素里猜样式。</p>
+     */
+    public EditableOutcome renderEditable(BufferedImage source, List<OcrLine> lines,
+                                          List<String> translations, String targetLang) {
         // 用图片边界对文本框做裁剪，防止模型给出的框越界导致绘制异常
         Rectangle imageBounds = new Rectangle(0, 0, source.getWidth(), source.getHeight());
         int count = Math.min(lines.size(), translations.size());
@@ -125,11 +156,22 @@ public class ImageRenderService {
          */
         List<OcrLine> renderLines = lines;
         List<String> renderTexts = translations;
+        /*
+         * 擦除用的行列表必须与绘制分开：去重（丢掉「被后续行拼出整句」的那一行）
+         * 只应影响绘制，如果连擦除一起去掉，被丢的那块原文会原样留在图上
+         * （详情-2 马克杯的 WORLD'S 就残留成了英文）。
+         */
+        List<OcrLine> eraseLines = lines;
         if (layoutEngine.enabled() && count > 0) {
-            List<RenderRow> rows = expandMergedRows(lines, translations);
-            renderLines = new ArrayList<>(rows.size());
-            renderTexts = new ArrayList<>(rows.size());
-            for (RenderRow row : rows) {
+            List<RenderRow> expanded = expandRows(lines, translations);
+            List<RenderRow> drawRows = mergeDuplicateNeighbors(dropSupersededRows(expanded));
+            eraseLines = new ArrayList<>(expanded.size());
+            for (RenderRow row : expanded) {
+                eraseLines.add(row.line());
+            }
+            renderLines = new ArrayList<>(drawRows.size());
+            renderTexts = new ArrayList<>(drawRows.size());
+            for (RenderRow row : drawRows) {
                 renderLines.add(row.line());
                 renderTexts.add(row.text());
             }
@@ -138,7 +180,7 @@ public class ImageRenderService {
 
         // 第 1 步：擦除原文。擦除、残影回贴直接作用在唯一的工作图上
         BufferedImage work = copyImage(source);
-        EraseResult erased = eraseText(work, source, renderLines, imageBounds, count);
+        EraseResult erased = eraseText(work, source, eraseLines, imageBounds, eraseLines.size());
         int skipCount = 0;
 
         // 门禁/LaMa 路径返回的是服务生成的新图，把它贴回工作图（这些临时图随后即可回收）
@@ -152,7 +194,12 @@ public class ImageRenderService {
             }
         }
 
+        // 第 1.5 步：留一张「擦除后、未写字」的底图，供可编辑重绘当画布。
+        // 必须在绘制前复制——之后绘制的每一步都会污染工作图。
+        BufferedImage baseImage = copyImage(work);
+
         // 第 2 步：直接在工作图上绘制译文，不再新建输出画布
+        List<EditableBlock> blocks = new ArrayList<>();
         Graphics2D g = work.createGraphics();
         try {
             // 开启抗锯齿，让重绘文字边缘平滑，不至于和原图文字风格差异过大
@@ -210,7 +257,7 @@ public class ImageRenderService {
                 unifyRowFontSizes(fitted, boxes);
             }
 
-            // 第三遍：绘制
+            // 第三遍：绘制，同时记录每块的绘制参数（可编辑重绘据此复现同一张图）
             for (int i = 0; i < count; i++) {
                 if (texts[i] == null || texts[i].isBlank() || erased.skip()[i]) {
                     continue;
@@ -226,15 +273,27 @@ public class ImageRenderService {
                 if (slots != null && slots[i] != null) {
                     // v2：槽位绘制（clip 保护 + 无水平压缩 + 字形校验 + 省略号兜底）
                     fitted[i] = layoutEngine.paint(g, texts[i], slots[i], foreground, base);
+                    blocks.add(new EditableBlock("b" + i, renderLines.get(i).getText(), texts[i],
+                            box.x, box.y, box.width, box.height,
+                            fitted[i] > 0 ? fitted[i] : slots[i].minFont(),
+                            slots[i].capFont(), slots[i].minFont(), slots[i].maxLines(),
+                            slots[i].alignment().name(),
+                            foreground.getRGB() & 0xFFFFFF, true));
                 } else {
                     drawFittedText(g, texts[i], box, foreground, base, fitted[i]);
+                    // 旧路径（layout.v2 关闭）没有槽位，按单行框记录，重绘走同一套槽位规则
+                    blocks.add(new EditableBlock("b" + i, renderLines.get(i).getText(), texts[i],
+                            box.x, box.y, box.width, box.height,
+                            fitted[i], fitted[i], Math.min(8f, fitted[i]), 1, "LEFT",
+                            foreground.getRGB() & 0xFFFFFF, true));
                 }
             }
         } finally {
             // Graphics2D 持有系统资源（字体、画笔），必须释放，尤其在并发请求下
             g.dispose();
         }
-        return new RenderOutcome(work, erased.warnings(), skipCount);
+        return new EditableOutcome(work, baseImage, List.copyOf(blocks),
+                erased.warnings(), skipCount);
     }
 
     /** 渲染行：合并语义单元拆出的原始视觉行 + 分配到该行的译文。 */
@@ -245,14 +304,16 @@ public class ImageRenderService {
      * 把「多行合并的语义单元」还原成原始视觉行（layout.v2）。
      *
      * <p>合并只是为了把多行标题/短语作为一个整体送去翻译；绘制必须按原始行框
-     * 与原始字号进行。这里按行带（同一视觉行）分组，再按各带源文本长度比例
+     * 与原始字号进行。这里按行带（同一视觉行）分组，再按各带的行容量比例
      * 把整段译文分配下去：某一行没分到译文时保留原像素，不擦不画。</p>
+     *
+     * <p>本方法只做「展开」，不做去重——擦除要覆盖全部原文框，去重只在绘制前进行。</p>
      *
      * @param lines        OCR 行（可能含合并结果）
      * @param translations 与 lines 一一对应的译文
      * @return 展开后的渲染行列表
      */
-    private List<RenderRow> expandMergedRows(List<OcrLine> lines, List<String> translations) {
+    private List<RenderRow> expandRows(List<OcrLine> lines, List<String> translations) {
         List<RenderRow> rows = new ArrayList<>();
         int size = Math.min(lines.size(), translations.size());
         for (int i = 0; i < size; i++) {
@@ -275,11 +336,14 @@ public class ImageRenderService {
             }
             List<Double> weights = new ArrayList<>(bands.size());
             for (List<OcrLine> band : bands) {
-                double weight = 0;
-                for (OcrLine part : band) {
-                    weight += Math.max(1, part.getText() == null ? 0 : part.getText().length());
-                }
-                weights.add(weight);
+                /*
+                 * 权重取「该行能装下几个汉字」而不是源文字符数：
+                 * 短标题行（The Suspense）源文只有 12 字符，但框宽 724px、行高 69px
+                 * 能放下 13 个汉字；按源长度只分到 24% 译文，渲染出来是「把一个小」。
+                 * 字号 ≈ 行高 × 0.62（与 OcrRow 估计口径一致），故容量 = 框宽 / 字号。
+                 */
+                Rectangle bandBox = assembleRow(band).getBounds();
+                weights.add(bandCapacity(bandBox));
             }
             List<String> segments = TextBudgetSplitter.split(translated == null ? "" : translated, weights);
             for (int b = 0; b < bands.size(); b++) {
@@ -291,6 +355,135 @@ public class ImageRenderService {
             }
         }
         return rows;
+    }
+
+    /**
+     * 丢弃「被后面若干行拼出来的整句」（D 类重复绘制修复）。
+     *
+     * <p>典型现场是详情-2 马克杯：OCR 把 WORLD'S 切成独立一行，把 OKAYEST / PERSON
+     * 另存为一个两行单元，翻译阶段两边都拿到整句「全世界最凑合的人」。绘制时前者按整句
+     * 画出（小字两行），后者按两行切开画（大字），同一句话出现两遍。
+     * 判据：某一行的译文，正好等于紧随其后 1~3 行译文的顺序拼接，且这些框在垂直方向连成一片
+     * ——说明它只是同一短语的另一粒度切分，丢掉它，保留细粒度的那几行。</p>
+     */
+    private List<RenderRow> dropSupersededRows(List<RenderRow> rows) {
+        boolean[] drop = new boolean[rows.size()];
+        for (int i = 0; i < rows.size(); i++) {
+            String text = rows.get(i).text();
+            if (text == null || text.length() < 2) {
+                continue;
+            }
+            Rectangle union = rows.get(i).line().getBounds();
+            StringBuilder joined = new StringBuilder();
+            int used = 0;
+            for (int k = i + 1; k < rows.size() && used < 3 && !drop[i]; k++) {
+                RenderRow next = rows.get(k);
+                Rectangle nextBox = next.line().getBounds();
+                // 阅读顺序里会夹杂右栏元素（详情-2 的「难忘的」就在两行中间），先跳过不同列的
+                if (!horizontallyOverlaps(rows.get(i).line().getBounds(), nextBox)) {
+                    continue;
+                }
+                if (used > 0 && !adjacentRows(union, nextBox)) {
+                    break;
+                }
+                union = union.union(nextBox);
+                joined.append(next.text());
+                used++;
+                if (joined.length() > text.length()) {
+                    break;
+                }
+                if (joined.length() == text.length() && joined.toString().equals(text)) {
+                    drop[i] = true;
+                }
+            }
+        }
+        List<RenderRow> out = new ArrayList<>(rows.size());
+        for (int i = 0; i < rows.size(); i++) {
+            if (!drop[i]) {
+                out.add(rows.get(i));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 相邻行重复译文合并（D 类修复）。
+     *
+     * <p>同一短语被拆成两行识别时（详情-2 马克杯「WORLD'S」+「OKAYEST PERSON」），
+     * 翻译模型会对两行都返回完整译文，绘制就把同一句话叠画两次。判据很窄：
+     * 译文完全相同、源文不同、两框垂直相邻且水平重叠。命中时把这句话按两行容量
+     * 重新切成两段分别落位，既消除重复，也不会在第二行的框里留一块空白。
+     * 文中真正重复出现的相同词句（源文也相同）不受影响。</p>
+     */
+    private List<RenderRow> mergeDuplicateNeighbors(List<RenderRow> rows) {
+        List<RenderRow> out = new ArrayList<>(rows.size());
+        for (RenderRow row : rows) {
+            /*
+             * 按「空间相邻」而不是「列表顺序相邻」配对：同一短语的两行在阅读顺序里
+             * 常被右栏元素隔开（详情-2 的 WORLD'S 与 OKAYEST PERSON 中间夹着 VS/Memorable），
+             * 只看前一条会漏掉。
+             */
+            int hit = -1;
+            for (int k = 0; k < out.size(); k++) {
+                RenderRow prev = out.get(k);
+                if (prev.text().equals(row.text())
+                        && !normalizeSource(prev.line().getText()).equals(normalizeSource(row.line().getText()))
+                        && adjacentRows(prev.line().getBounds(), row.line().getBounds())) {
+                    hit = k;
+                    break;
+                }
+            }
+            if (hit < 0) {
+                out.add(row);
+                continue;
+            }
+            RenderRow prev = out.get(hit);
+            // 同一句话两行平分（1:1）：两行本来就是同一短语的上下行，按框容量切会让
+            // 「凑合」这类词被劈开；等分后字号各自适配，读起来自然。
+            List<String> parts = TextBudgetSplitter.split(row.text(), List.of(1.0, 1.0));
+            String first = parts.isEmpty() ? "" : parts.get(0);
+            String second = parts.size() > 1 ? parts.get(1) : "";
+            if (first.isBlank() || second.isBlank()) {
+                out.set(hit, prev);          // 切不开时保留一行，避免把词劈成两半
+            } else {
+                out.set(hit, new RenderRow(prev.line(), first));
+                out.add(new RenderRow(row.line(), second));
+            }
+        }
+        return out;
+    }
+
+    /** 行框能容纳的字数（字号按行高 × 0.62 估计，与 OcrRow 口径一致）。 */
+    private double bandCapacity(Rectangle box) {
+        return Math.max(1.0, box.width / Math.max(1.0, box.height * 0.62));
+    }
+
+    /** 源文归一化（只留字母数字与汉字），用于判断两行是否本来是同一段文字。 */
+    private String normalizeSource(String text) {
+        if (text == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(text.length());
+        for (char ch : text.toCharArray()) {
+            if (Character.isLetterOrDigit(ch)) {
+                sb.append(Character.toLowerCase(ch));
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 两个框是否上下紧邻（水平有重叠、垂直间距小于较小行高）。 */
+    private boolean adjacentRows(Rectangle a, Rectangle b) {
+        if (!horizontallyOverlaps(a, b)) {
+            return false;
+        }
+        int vGap = Math.max(0, Math.max(b.y - (a.y + a.height), a.y - (b.y + b.height)));
+        return vGap <= Math.min(a.height, b.height);
+    }
+
+    /** 两个框水平方向是否有重叠。 */
+    private boolean horizontallyOverlaps(Rectangle a, Rectangle b) {
+        return Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 0;
     }
 
     /** 按同一视觉行分组（垂直中心接近的碎框归为一行）。 */
@@ -925,5 +1118,17 @@ public class ImageRenderService {
             return new Font("Microsoft YaHei", Font.PLAIN, 12);
         }
         return new Font("Arial", Font.PLAIN, 12);
+    }
+
+    /**
+     * 对外暴露字体选择，供可编辑重绘复用。
+     *
+     * <p>重绘必须与首次渲染用同一字体，否则同一个块改一个字都会换字形。</p>
+     *
+     * @param targetLang 目标语言代码
+     * @return 基准字体（12 磅占位，实际字号由排版决定）
+     */
+    public Font fontFor(String targetLang) {
+        return chooseFont(targetLang);
     }
 }

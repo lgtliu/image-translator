@@ -355,6 +355,8 @@ public class OcrResultRefiner {
 
         // 标点后紧贴字母时补空格（逗号后接数字属千分位，不处理）
         text = text.replaceAll("([,;:!?])([A-Za-z])", "$1 $2");
+        // & 连接两个单词时补空格：coworkers&chaos → coworkers & chaos
+        text = text.replaceAll("([A-Za-z])&([A-Za-z])", "$1 & $2");
         // 句点后紧跟大写单词补空格；小数点（数字在前）不动，省略号 Only...Keep → Only... Keep
         text = text.replaceAll("(?<![0-9\\s])\\.([A-Z][a-z])", ". $1");
 
@@ -372,6 +374,14 @@ public class OcrResultRefiner {
         // 数字紧跟英文单词时补空格：6Layers / 6Nested → 6 Layers / 6 Nested
         text = text.replaceAll("(?<![A-Za-z])([0-9])([A-Z][a-z]{2,})", "$1 $2")
                 .replaceAll("([0-9])([a-z]{2,})", "$1 $2");
+
+        // 首尾装饰符号清理：OCR 把图标边缘/花纹带进文字（Laugh< 、|Swap、_Repeat）
+        text = text.replaceAll("^[<|_~•·\\-=+*/\\\\]+", "")
+                .replaceAll("[<|_~•·\\-=+*/\\\\]+$", "")
+                .trim();
+        if (text.isEmpty()) {
+            return text;
+        }
 
         // 多个空格折叠为一个
         text = text.replaceAll("\\s{2,}", " ").trim();
@@ -556,6 +566,43 @@ public class OcrResultRefiner {
         return result;
     }
 
+    /**
+     * 判定文本的排版层级：{@code TRUE} = Title Case（每个词首字母大写），
+     * {@code FALSE} = 句首大写（副标题/正文），{@code null} = 无法判定。
+     *
+     * <p>单字词、全大写标题、中文/数字为主的行都返回 {@code null}——这些行不参与
+     * 标题/正文分层判断，避免把折行的同一句标题拆开。</p>
+     */
+    private Boolean titleCaseStyle(String text) {
+        if (text == null) {
+            return null;
+        }
+        String[] words = text.trim().split("\\s+");
+        int latinWords = 0;
+        int upperInitial = 0;
+        int allCaps = 0;
+        for (String word : words) {
+            if (word.isEmpty()) {
+                continue;
+            }
+            char ch = word.charAt(0);
+            if (ch < 'A' || (ch > 'Z' && ch < 'a') || ch > 'z') {
+                continue;              // 非拉丁词（中文/数字/符号）不计入
+            }
+            latinWords++;
+            if (Character.isUpperCase(ch)) {
+                upperInitial++;
+            }
+            if (word.equals(word.toUpperCase())) {
+                allCaps++;
+            }
+        }
+        if (latinWords < 2 || allCaps == latinWords) {
+            return null;               // 单字词 / 全大写标题：不足以判断层级
+        }
+        return upperInitial >= Math.ceil(latinWords * 0.8);
+    }
+
     private boolean canMerge(OcrLine first, OcrLine second) {
         double gapRatio = properties.getMergeLineGapRatio();
         if (gapRatio <= 0) {
@@ -596,6 +643,19 @@ public class OcrResultRefiner {
         double minH = Math.min(a.height, b.height);
         // 字号差异过大，视为不同层级元素
         if (Math.abs(a.height - b.height) > properties.getMergeHeightDiffRatio() * maxH) {
+            return false;
+        }
+        /*
+         * 标题 / 副标题分层：一行是 Title Case（每个词首字母大写），另一行是
+         * 句首大写、其余小写（副标题/正文），视为不同层级，不合并。
+         * 例：详情-1「The Suspense」+「Turn a tiny prank into a whole experience.」
+         * 合并后译文只能按行框切分，标题行只分到 4 个字，渲染成「把一个小」。
+         * 连续两行都是 Title Case（「Better Than」+「Another Boring Gag Gift」）
+         * 属于同一标题折行，仍要合并。
+         */
+        Boolean firstStyle = titleCaseStyle(first.getText());
+        Boolean secondStyle = titleCaseStyle(second.getText());
+        if (firstStyle != null && secondStyle != null && !firstStyle.equals(secondStyle)) {
             return false;
         }
         // 水平间隙（负数表示两框已重叠）

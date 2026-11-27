@@ -115,12 +115,13 @@ public class RefinedEraser {
                  * 环带已经极平整（< 8）时不必跑 LaMa，纯调和更干净也更省时。
                  */
                 double ring = ringStd(px, mask, w, h);
+                double rough = boundaryRoughness(px, mask, w, h);
                 /*
                  * 环带标准差小不代表「背景里没有结构」：标题横跨头发、窗纱折痕时，
                  * 环带统计上依然很平，但掩膜旁边就是高方差像素。纯调和会把那缕头发涂成一团雾，
                  * 所以再查一遍掩膜外侧的局部方差，粗糙像素占比高就不许走纯调和。
                  */
-                if (!inverted && ring < 8.0 && boxArea <= props.getMaxFlatArea() && boundaryRoughness(px, mask, w, h) < 0.15
+                if (!inverted && ring < 8.0 && boxArea <= props.getMaxFlatArea() && rough < 0.15
                         && harmonicFill(px, cur, mask, w, h, box)) {
                     method = "harmonic";
                     methods.add(method);
@@ -130,12 +131,16 @@ public class RefinedEraser {
                 lamaFill(cur, mask, w, h, box);
                 float[][][] lamaCopy = copy(cur);
                 /*
-                 * 大块标题 + 平坦散景底：环带会把远处亮部当成本地底色，调和会把整块抹成一片白雾，
-                 * 这种只保留 LaMa + harmonize。反过来，大块标题压在发丝/窗纱上（边界粗糙度高）时
-                 * 仍然要跑软融合，否则头发会被模型补齐成一块亮斑。
+                 * 软融合（调和解 × 羽化平滑度图 × LaMa）只对「小块 + 边界足够平坦」启用：
+                 * 调和解本质是 Laplace 边界插值，在墙面/渐变底上能消除淡字影；但大块标题
+                 * 压在照片/散景上时，插值解是一整片边界色，叠在照片上就是一块明显的浅色
+                 * 雾斑（详情-1 标题右侧 300×120 灰白块、详情-5 天花板、详情-3 中部横条）。
+                 * 这类框只保留 LaMa 重建 + harmonize 色调对齐，纹理交给模型。
                  */
-                boolean bigFlatBox = boxArea > props.getMaxFlatArea() && boundaryRoughness(px, mask, w, h) < 0.25;
-                if (!inverted && !bigFlatBox && harmonicFill(px, cur, mask, w, h, box)) {
+                boolean blendable = !inverted
+                        && boxArea <= props.getHarmonicBlendMaxArea()
+                        && rough < props.getHarmonicBlendMaxRoughness();
+                if (blendable && harmonicFill(px, cur, mask, w, h, box)) {
                     boolean[] smooth = smoothMap(px, mask, w, h, 12, 12.0);
                     // 软融合：平滑度图羽化后加权，避免「调和/LaMa」硬切换出现色块接缝
                     float[] alpha = feather(smoothMask(smooth), w, h, 5.0);
