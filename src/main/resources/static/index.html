@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <!-- 移动端适配：让页面按设备宽度渲染，配合 CSS 中的媒体查询实现响应式布局 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>图片翻译 · Image Translator</title>
+    <!-- 样式表由 Spring Boot 从 classpath:/static/css/ 目录直接对外提供 -->
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<!--
+  页面整体采用「左侧操作 + 右侧结果」的两栏布局（窄屏时由 CSS 改为单栏）。
+  所有带 id 的元素都是 app.js 的操作目标，id 命名与 js/app.js 中的 els 对象一一对应。
+-->
+<div class="page">
+    <!-- 顶部：品牌标识 + 当前翻译引擎徽标（由 /api/config 动态填充） -->
+    <header class="header">
+        <div class="brand">
+            <div class="brand-icon">译</div>
+            <div>
+                <h1>图片翻译</h1>
+                <p>上传图片 → 文字识别 → 智能翻译 → 回写图片</p>
+            </div>
+        </div>
+        <!-- 引擎徽标：translationConfigured 为 false 时 JS 会加上 demo 类变橙色，提示处于降级模式 -->
+        <div class="engine-badge" id="engineBadge" title="当前翻译引擎">
+            <span class="dot"></span><span id="engineText">检测中…</span>
+        </div>
+    </header>
+
+    <main class="layout">
+        <!--
+          左侧面板：步骤 1（上传）与步骤 2（设置）
+        -->
+        <section class="panel control-panel">
+            <h2 class="panel-title"><span class="step">1</span> 上传图片</h2>
+
+            <!--
+              拖拽上传区域：
+              - tabindex="0" + role="button" 让键盘用户也能聚焦并操作；
+              - 内部包含一个隐藏的 input[type=file]，点击区域时由 JS 触发它；
+              - dragover/dragleave 的高亮样式由 JS 切换 dragover 类实现。
+            -->
+            <div class="drop-zone" id="dropZone" tabindex="0" role="button" aria-label="选择或拖入图片">
+                <div class="drop-icon">
+                    <!-- 纯 SVG 上传图标，避免依赖外部图标库 -->
+                    <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.6">
+                        <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/>
+                        <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" stroke-linecap="round"/>
+                    </svg>
+                </div>
+                <p class="drop-title">拖拽图片到这里，或 <span>点击选择</span></p>
+                <p class="drop-hint">支持 PNG / JPG / BMP / WebP，最大 10MB</p>
+                <!-- accept 限制可选格式；hidden 属性让原生控件不可见，由上面的区域代理点击 -->
+                <input type="file" id="fileInput" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
+            </div>
+
+            <!-- 选中文件后显示的文件名与大小，默认隐藏，由 JS 切换 hidden 类 -->
+            <div class="file-info hidden" id="fileInfo">
+                <span class="file-name" id="fileName"></span>
+                <button class="link-btn" id="clearFile" type="button">移除</button>
+            </div>
+
+            <h2 class="panel-title second"><span class="step">2</span> 翻译设置</h2>
+            <!--
+              两个下拉框的 <option> 都是空的，页面加载后由 app.js 根据 /api/config 动态填充：
+              - sourceLang：来自后端实际安装的 OCR 模型（可能只有英文）；
+              - targetLang：后端定义的固定目标语言列表。
+            -->
+            <div class="field-grid">
+                <label class="field">
+                    <span>图片中的语言</span>
+                    <select id="sourceLang"></select>
+                </label>
+                <label class="field">
+                    <span>翻译成</span>
+                    <select id="targetLang"></select>
+                </label>
+            </div>
+
+            <!-- 未选择图片前 disabled，由 JS 在 setFile() 中启用 -->
+            <button class="primary-btn" id="translateBtn" type="button" disabled>
+                <span id="btnText">开始翻译</span>
+            </button>
+
+            <!-- 任务模式进度条 + 取消按钮：仅 jobs.enabled 且任务运行中显示（P1-06） -->
+            <div class="progress hidden" id="progressBar"><div class="progress-fill" id="progressFill"></div></div>
+            <button class="cancel-btn hidden" id="cancelBtn" type="button">取消任务</button>
+
+            <!-- 状态提示条：info/success/error 三种样式，由 showStatus() 控制 -->
+            <div class="status hidden" id="status"></div>
+            <!-- 引擎降级 / 复核提示条：后端 message 非「翻译完成」或有 warnings 时显示 -->
+            <div class="engine-note hidden" id="engineNote"></div>
+        </section>
+
+        <!--
+          右侧面板：步骤 3（结果预览与下载）
+        -->
+        <section class="panel result-panel">
+            <h2 class="panel-title"><span class="step">3</span> 翻译结果</h2>
+            <div class="compare">
+                <!-- 原图预览区：内容由 JS 用 URL.createObjectURL 生成的 <img> 填充 -->
+                <div class="preview-box">
+                    <div class="preview-label">原图</div>
+                    <div class="preview-canvas" id="originalBox">
+                        <p class="placeholder">尚未上传图片</p>
+                    </div>
+                </div>
+                <!-- 译文预览区 + 下载按钮（翻译成功后才启用） -->
+                <div class="preview-box">
+                    <div class="preview-label">
+                        译文
+                        <button class="download-btn" id="downloadBtn" type="button" disabled>下载图片</button>
+                    </div>
+                    <div class="preview-canvas" id="resultBox">
+                        <p class="placeholder">翻译后显示在这里</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 逐行翻译明细：无识别结果时整体隐藏，由 renderLines() 控制 -->
+            <div class="texts-section hidden" id="textsSection">
+                <h3 class="texts-title">识别与翻译明细 <span id="lineCount"></span></h3>
+                <div class="text-list" id="textList"></div>
+            </div>
+        </section>
+    </main>
+
+    <footer>Spring Boot 图片翻译网站 · OCR 由 PP-OCRv6（ONNX，多尺度）提供 · 翻译引擎可配置为任意 OpenAI 兼容接口</footer>
+</div>
+<!-- 脚本放在 body 末尾，保证执行时上面的 DOM 元素已全部解析完成 -->
+<script src="/js/app.js"></script>
+</body>
+</html>
