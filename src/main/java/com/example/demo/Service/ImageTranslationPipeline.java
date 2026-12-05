@@ -86,6 +86,8 @@ public class ImageTranslationPipeline {
     private final Semaphore entrySlots;
     /** 并发闸门：真正执行流水线的票据，获取不到就排队等待。 */
     private final Semaphore workSlots;
+    /** P1-4：渲染并发闸门，与翻译并发解耦。 */
+    private final Semaphore renderSlots;
 
     public ImageTranslationPipeline(OcrService ocrService,
                                     TranslationService translationService,
@@ -109,6 +111,7 @@ public class ImageTranslationPipeline {
                 Math.max(1, appProperties.getTranslateMaxConcurrent()
                         + Math.max(0, appProperties.getTranslateMaxQueued())));
         this.workSlots = new Semaphore(Math.max(1, appProperties.getTranslateMaxConcurrent()));
+        this.renderSlots = new Semaphore(Math.max(1, appProperties.getRenderMaxConcurrent()));
     }
 
     /**
@@ -196,16 +199,18 @@ public class ImageTranslationPipeline {
         List<OcrLine> lines;
         String source;      // 实际采用的语言代码，供翻译服务构造提示词
         String detectedLabel = null; // 自动检测时展示给用户的可读名称
+        int[] photoSkippedOut = new int[1];
         if (autoDetect) {
-            OcrDetection detection = ocrService.detectLanguage(sourceImage);
+            OcrDetection detection = ocrService.detectLanguage(sourceImage, photoSkippedOut);
             source = detection.language();
             lines = detection.lines();
             detectedLabel = labelFor(source);
             log.info("自动检测源语言：{}，耗时 {}ms", detectedLabel, System.currentTimeMillis() - stageStart);
         } else {
             source = requestedSource;
-            lines = ocrService.recognize(sourceImage, source);
-            log.info("OCR 完成：{} 行，耗时 {}ms", lines.size(), System.currentTimeMillis() - stageStart);
+            lines = ocrService.recognize(sourceImage, source, photoSkippedOut);
+            log.info("OCR 完成：{} 行（照片区跳过 {}），耗时 {}ms", lines.size(), photoSkippedOut[0],
+                    System.currentTimeMillis() - stageStart);
         }
         timings.put("LAYOUT", System.currentTimeMillis() - stageStart);
         report(progress, "LAYOUT", 45);
@@ -263,7 +268,7 @@ public class ImageTranslationPipeline {
                 // 译文回检（S10）：长度/术语/未翻译告警项置空，保留原文不绘制
                 List<TranslationUnit> units = new ArrayList<>();
                 for (int k = 0; k < translateIndexes.size(); k++) {
-                    units.add(toUnit(lines.get(translateIndexes.get(k)), k));
+                    units.add(toUnit(lines.get(translateIndexes.get(k)), k, target));
                 }
                 List<String> validatorWarnings = translationValidator.validate(units, partial, target);
                 warnings.addAll(validatorWarnings);
@@ -330,7 +335,7 @@ public class ImageTranslationPipeline {
                 // 空列表场景仍做回检，保证口径一致
                 List<TranslationUnit> units = new ArrayList<>();
                 for (int i = 0; i < lines.size(); i++) {
-                    units.add(toUnit(lines.get(i), i));
+                    units.add(toUnit(lines.get(i), i, target));
                 }
                 List<String> validatorWarnings = translationValidator.validate(units, translations, target);
                 warnings.addAll(validatorWarnings);
@@ -346,52 +351,125 @@ public class ImageTranslationPipeline {
         checkCancelled(cancelled);
 
         // 第 3.5 步：译文与原文等价的行不擦不画（P2-01 扩展，防「擦完重写原文」毁图）
+        List<Rectangle> protectedBoxes = new ArrayList<>();
+        for (int i = 0; i < lines.size() && i < translations.size(); i++) {
+            if (isNoOp(lines.get(i).getText(), translations.get(i), target)) {
+                /*
+                 * 第六批：noop 行是「原像素零损耗」承诺的载体，但它的框对擦除器
+                 * 不可见——邻近行的擦除框（6px 外扩 + 漏检半行扩展）会伸进来把
+                 * noop 区域一并擦掉。典型实测：PP-OCR 把「货号/202273」两行检出成
+                 * 一个大框（rec 只认出「货号」），擦除按大框整片平涂，把 noop 的
+                 * 「202273」擦掉大半（详情-24 值行只剩「73」）。这里把 noop 框
+                 * 交给渲染端做擦除减法。
+                 */
+                Rectangle pb = lines.get(i).getBounds();
+                protectedBoxes.add(new Rectangle(pb.x - 2, pb.y - 2, pb.width + 4, pb.height + 4));
+            }
+        }
         List<OcrLine> renderLines = new ArrayList<>();
         List<String> renderTexts = new ArrayList<>();
+        int hallucinationSkips = 0;
         for (int i = 0; i < lines.size() && i < translations.size(); i++) {
-            if (isNoOp(lines.get(i).getText(), translations.get(i))) {
+            if (isNoOp(lines.get(i).getText(), translations.get(i), target)) {
+                continue;
+            }
+            /*
+             * 与 noop 保护区高度重叠的非 noop 行：同一物理文字的另一种 OCR 解读
+             * （如「205 mm」标注被幻觉识别成「良轰调」，拼音译文必然非 noop）。
+             * 放行会在擦除减法后留下零擦除块，门禁按 100% 残留误报损伤
+             * （详情-11 实测）；直接丢弃——原像素由保护区守护。
+             */
+            if (overlapsProtected(lines.get(i).getBounds(), protectedBoxes)) {
+                hallucinationSkips++;
+                log.info("丢弃与保护区重叠的行：{} @ {}", lines.get(i).getText(), lines.get(i).getBounds());
                 continue;
             }
             renderLines.add(lines.get(i));
             renderTexts.add(translations.get(i));
         }
         if (renderLines.size() < lines.size()) {
-            log.info("跳过未产生译文的行（保留原像素）：{} / {}", lines.size() - renderLines.size(), lines.size());
+            log.info("跳过未产生译文的行（保留原像素）：{} / {}（其中幻觉重叠 {}）",
+                    lines.size() - renderLines.size(), lines.size(), hallucinationSkips);
         }
 
         // 第 4 步：把译文回写到图片上（INPAINT + RENDER，使用同一个 sourceImage，位置信息才对得上）
         stageStart = System.currentTimeMillis();
         report(progress, "INPAINT", 70);
-        ImageRenderService.EditableOutcome outcome =
-                renderService.renderEditable(sourceImage, renderLines, renderTexts, target);
+        ImageRenderService.EditableOutcome outcome;
+        try {
+            renderSlots.acquire();
+            try {
+                outcome = renderService.renderEditable(sourceImage, renderLines, renderTexts,
+                        target, protectedBoxes);
+            } finally {
+                renderSlots.release();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ApiException("渲染被中断", e, 409);
+        }
         BufferedImage result = outcome.image();
         // 擦除门禁告警透传（方案 3.2）：「3 处擦除需复核」等提示由此进入响应
         warnings.addAll(outcome.warnings());
-        timings.put("RENDER", System.currentTimeMillis() - stageStart);
+        long renderMs = System.currentTimeMillis() - stageStart;
+        timings.put("RENDER", renderMs);
+        if (appProperties.getRenderBudgetMs() > 0 && renderMs > appProperties.getRenderBudgetMs()) {
+            warnings.add("render:budget@" + renderMs + "ms");
+            log.warn("RENDER 超出预算：{}ms > {}ms", renderMs, appProperties.getRenderBudgetMs());
+        }
         report(progress, "RENDER", 90);
         checkCancelled(cancelled);
 
         // 第 5 步：组装逐行明细，把 OCR 的坐标一并返回前端
         List<TranslatedLine> details = new ArrayList<>();
         int count = Math.min(lines.size(), translations.size());
+        int noopCount = 0;
+        int noiseCount = 0;
+        int translatedCount = 0;
         for (int i = 0; i < count; i++) {
             Rectangle box = lines.get(i).getBounds();
-            details.add(new TranslatedLine(originals.get(i), translations.get(i),
-                    box.x, box.y, box.width, box.height));
+            String original = originals.get(i);
+            String translated = translations.get(i);
+            String ignoredReason = null;
+            if (isNoOp(original, translated, target)) {
+                ignoredReason = "noop";
+                noopCount++;
+            } else if (overlapsProtected(box, protectedBoxes)) {
+                ignoredReason = "noise";
+                noiseCount++;
+            } else if (translated != null && !translated.isBlank()) {
+                translatedCount++;
+            }
+            details.add(new TranslatedLine(original, translated,
+                    box.x, box.y, box.width, box.height,
+                    lines.get(i).getConfidence(), ignoredReason));
         }
+        Map<String, Integer> stats = new java.util.LinkedHashMap<>();
+        stats.put("lines", details.size());
+        stats.put("translated", translatedCount);
+        stats.put("noop", noopCount);
+        stats.put("photoSkipped", photoSkippedOut[0]);
+        stats.put("erased", outcome.blocks().size());
+        stats.put("skipped", outcome.skipCount());
+        stats.put("noText", details.isEmpty() ? 1 : 0);
+        stats.put("noise", noiseCount);
 
         /*
-         * 生成面向用户的提示信息，分四种情况：
+         * 生成面向用户的提示信息：
          * 1. 一行都没识别出来 —— 提示换更清晰的图片或调整语言；
-         * 2. 引擎标识以 demo 开头 —— 说明走了降级词典，提醒翻译不完整；
-         * 3. 有擦除复核告警 —— 明确告诉用户哪些块保留原文；
-         * 4. 正常 —— 简短的「翻译完成」。
+         * 2. 检测到画面损伤 —— 明确告知损伤处数，明细在 damage 字段；
+         * 3. 只有擦除门禁告警 —— 告知需要复核的残留处数；
+         * 4. 引擎标识以 demo 开头 —— 说明走了降级词典；
+         * 5. 正常 —— 简短的「翻译完成」。
          */
+        com.example.demo.model.DamageReport damage = outcome.damage();
         String message;
         if (details.isEmpty()) {
             message = "未识别到文字，请尝试更清晰的图片或调整语言设置";
+        } else if (damage.damaged()) {
+            message = "翻译完成，检测到 " + damage.issues().size() + " 处画面损伤（残留/补丁/越界），请复核";
         } else if (!outcome.warnings().isEmpty()) {
-            message = "翻译完成，" + outcome.warnings().size() + " 处擦除需复核（已保留原文）";
+            message = "翻译完成，" + outcome.warnings().size() + " 处擦除残留需复核";
         } else if (engineName.startsWith("demo")) {
             message = "本地模型未连接，已使用内置示例词典（部分词条可能未翻译）";
         } else {
@@ -425,9 +503,16 @@ public class ImageTranslationPipeline {
                 editInfo = new EditInfo(session.id(), "/api/edits/" + session.id() + "/base",
                         result.getWidth(), result.getHeight(), target, outcome.blocks());
             }
+            boolean needsReview = !outcome.warnings().isEmpty() || damage.damaged();
+            String status = details.isEmpty() ? "no_text" : (needsReview ? "partial" : "ok");
+            String engineLabel = translationService.engineLabel();
+            if (engineLabel == null || engineLabel.isBlank()) {
+                engineLabel = engineName;
+            }
             response = new TranslateResponse(resultImageStore.url(resultId), details, engineName,
                     source, target, message, detectedLabel,
-                    List.copyOf(warnings), !outcome.warnings().isEmpty(), timings, editInfo);
+                    List.copyOf(warnings), needsReview,
+                    timings, editInfo, damage, stats, status, engineLabel);
         } catch (IOException e) {
             throw new ApiException("生成结果图片失败: " + e.getMessage(), e);
         }
@@ -499,12 +584,29 @@ public class ImageTranslationPipeline {
      * maxCharsPerLine ≈ 行框宽 / 估算字形高（中文按方块字近似），
      * maxLines ≈ 行框高 / (字形高×1.25)。
      */
-    private TranslationUnit toUnit(OcrLine line, int index) {
+    private TranslationUnit toUnit(OcrLine line, int index, String targetLang) {
         Rectangle box = line.getBounds();
-        float glyph = Math.max(8f, box.height * 0.62f);
-        int maxChars = Math.max(2, Math.round(box.width / glyph));
+        /*
+         * P1-3：按目标语言修正字宽系数。中文方块字约为行高 1.0，英文约 0.52；
+         * 旧值 0.62 对英文高估约 1.5 倍，导致 too-long 告警泛滥。
+         */
+        float ratio = charWidthRatio(targetLang);
+        float glyph = Math.max(8f, box.height * ratio);
+        int maxChars = Math.max(2, (int) Math.floor(box.width / glyph * 1.1f));
         int maxLines = Math.max(1, (int) Math.floor(box.height / (glyph * 1.25f)));
         return new TranslationUnit("u" + index, BlockRole.BODY, line.getText(), maxChars, maxLines);
+    }
+
+    /** 目标语言单字符宽度相对行高的比例，用于估算一行能容多少字符。 */
+    private static float charWidthRatio(String targetLang) {
+        if (targetLang == null) return 0.62f;
+        String lower = targetLang.toLowerCase();
+        if (lower.startsWith("zh")) return 1.0f;
+        if (lower.startsWith("ja")) return 0.95f;
+        if (lower.startsWith("ko")) return 0.9f;
+        if (lower.startsWith("ru") || lower.startsWith("de") || lower.startsWith("fr")
+                || lower.startsWith("en")) return 0.58f;
+        return 0.62f;
     }
 
     /**
@@ -552,15 +654,75 @@ public class ImageTranslationPipeline {
      * @return true 表示不擦除、不绘制
      */
     private boolean isNoOp(String original, String translated) {
+        return isNoOp(original, translated, null);
+    }
+
+    /**
+     * 判断这一行是否「不需要回写」。
+     *
+     * <p>2026-11-28 修复：增加目标语言参数。原文含中文但目标不是中文时，
+     * 「原文=译文」只可能是模型原样吐回中文的翻译失败，绝不是「无需翻译」。
+     * 旧实现在这种情形判 no-op → 不擦不画 → 整段中文留在成图（森宝详情-2/15）。
+     * 现在这类行强制走擦除流程，至少底图不留中文。</p>
+     */
+    private boolean isNoOp(String original, String translated, String target) {
         if (translated == null || translated.isBlank()) {
+            // 中文原文 + 非中文目标：即使译文被清空也必须擦除，不能保留原像素
+            if (target != null && !target.toLowerCase().startsWith("zh")
+                    && containsCjk(original)) {
+                return false;
+            }
             return true;
         }
         if (original == null) {
             return false;
         }
+        // 中文原文 + 非中文目标 + 译文仍是中文 = 翻译失败，强制擦除
+        if (target != null && !target.toLowerCase().startsWith("zh")
+                && containsCjk(original) && containsCjk(translated)) {
+            return false;
+        }
         String a = original.replaceAll("\\s+", "").toLowerCase();
         String b = translated.replaceAll("\\s+", "").toLowerCase();
         return !a.isEmpty() && a.equals(b);
+    }
+
+    /**
+     * 行框是否与某个 noop 保护区高度重叠（以较小框面积计 &gt;50%）。
+     *
+     * <p>重叠到这个程度说明两行检出的是同一处物理文字：一次解读可翻译、一次解读
+     * 原样返回（noop）。保留 noop 解读、丢弃可翻译解读，才能守住「原像素零损耗」
+     * ——否则擦除减法会留下零擦除块，被门禁当成 100% 残留误报（详情-11 实测）。</p>
+     */
+    private static boolean overlapsProtected(Rectangle bounds, List<Rectangle> protectedBoxes) {
+        if (bounds == null || protectedBoxes.isEmpty()) {
+            return false;
+        }
+        long area = (long) bounds.width * bounds.height;
+        if (area <= 0) {
+            return false;
+        }
+        for (Rectangle pb : protectedBoxes) {
+            Rectangle inter = bounds.intersection(pb);
+            if (inter.isEmpty()) {
+                continue;
+            }
+            long interArea = (long) inter.width * inter.height;
+            long smaller = Math.min(area, (long) pb.width * pb.height);
+            if (interArea * 2 > smaller) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean containsCjk(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return true;
+        }
+        return false;
     }
 
     /**

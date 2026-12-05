@@ -9,8 +9,8 @@ import org.springframework.stereotype.Component;
  * <p>LaMa 是当前效果最好的通用图像修复模型之一。这里使用社区导出的
  * {@code lama-manga-dynamic-sim.onnx}（Apache-2.0，约 197MB），
  * 通过 ONNX Runtime 在 Java 进程内直接推理，无需 Python 环境。
- * 相比原来「采样背景色 + 色块覆盖」的方案，能在照片、渐变等复杂背景上
- * 自然地补全被文字覆盖的区域。</p>
+ * 相比原来「采样背景色 + 色块覆盖」的方案，LaMa 现在是所有背景类型的默认擦除器，
+ * 纯色底也直接交给模型补全；色块覆盖仅在模型不可用/推理失败时兜底。</p>
  */
 @Component
 @ConfigurationProperties(prefix = "image-translation.lama")
@@ -44,15 +44,33 @@ public class LamaProperties {
      * 正常擦除在照片上的实测残留率为 0.0~0.55，故默认上调到 0.6；
      * 真正没擦掉（残留率接近 1）的块仍会被拦截。
      */
-    private double residualThreshold = 0.6;
+    private double residualThreshold = 0.35;
 
-    /** 失败块二次修复次数（方案表6 默认 1）。 */
-    private int maxRetry = 1;
+    /**
+     * 框内「残存笔画」比例阈值（见 {@code InpaintGate.inkResidualRatio}）。
+     *
+     * <p>与 {@link #residualThreshold} 互补：残留率只看「被模型改过的像素」，
+     * 掩膜没盖住的整段文字它完全看不到；本阈值直接比较框内原图与擦除结果，
+     * 连「一个字都没擦」的块也能拦住。</p>
+     */
+    private double inkResidualThreshold = 0.25;
+
+    /** 失败块二次修复次数（方案表6 默认 2：每次 mask 半径继续加大）。 */
+    private int maxRetry = 2;
+
+    /**
+     * P0-1 绘制门禁：擦除后损伤检测达到阈值时保留原文、不绘制译文。
+     * 防止「擦除静默失败但英文照常回填」形成双层文字。
+     */
+    private boolean drawGateEnabled = true;
+
+    /** P1-4：LaMa ONNX intra-op 线程数；0 表示按 CPU 核数自动计算。 */
+    private int intraOpNumThreads = 0;
 
     /**
      * 是否在启动时立即加载 197MB 模型（内存优化 P2-3）。
-     * 默认 {@code false}：懒加载，首次遇到复杂背景擦除时才加载（约 20~30 秒），
-     * 纯色/简单背景场景常驻 RSS 直接少 200MB+。生产环境可在启动后
+     * 默认 {@code false}：懒加载，首次擦除（不再区分背景复杂度）时加载（约 20~30 秒），
+     * 避免测试/启动阶段就常驻 200MB+。生产环境可在启动后
      * 以 {@code preload=true} 或异步 warmup 换取首请求无额外延迟。
      */
     private boolean preload = false;
@@ -113,12 +131,36 @@ public class LamaProperties {
         this.residualThreshold = residualThreshold;
     }
 
+    public double getInkResidualThreshold() {
+        return inkResidualThreshold;
+    }
+
+    public void setInkResidualThreshold(double inkResidualThreshold) {
+        this.inkResidualThreshold = inkResidualThreshold;
+    }
+
     public int getMaxRetry() {
         return maxRetry;
     }
 
     public void setMaxRetry(int maxRetry) {
         this.maxRetry = maxRetry;
+    }
+
+    public boolean isDrawGateEnabled() {
+        return drawGateEnabled;
+    }
+
+    public void setDrawGateEnabled(boolean drawGateEnabled) {
+        this.drawGateEnabled = drawGateEnabled;
+    }
+
+    public int getIntraOpNumThreads() {
+        return intraOpNumThreads;
+    }
+
+    public void setIntraOpNumThreads(int intraOpNumThreads) {
+        this.intraOpNumThreads = intraOpNumThreads;
     }
 
     public boolean isPreload() {

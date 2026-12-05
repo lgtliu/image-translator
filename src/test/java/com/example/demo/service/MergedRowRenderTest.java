@@ -93,6 +93,6 @@ class MergedRowRenderTest {
         LayoutEngine engine = new LayoutEngine(new TextBlockBuilder(new ScriptDetector()),
                 new LayoutPlanner(), new TextPainter(), layout);
         return new ImageRenderService(lama, auditor, gate, lamaProps, engine, layout,
-                refinedEraser, refineProps);
+                refinedEraser, refineProps, new ImageDamageDetector());
     }
 }

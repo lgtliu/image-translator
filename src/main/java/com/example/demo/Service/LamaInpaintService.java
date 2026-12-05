@@ -61,9 +61,9 @@ public class LamaInpaintService {
     /**
      * 启动钩子：按 {@code lama.preload} 决定是否立即加载模型（内存优化 P2-3）。
      *
-     * <p>默认懒加载：LaMa 只在「复杂背景」擦除时才会被用到，启动即加载 197MB
-     * 模型会让纯色/简单背景场景常驻 RSS 白白多 200MB+。懒加载后首次复杂背景
-     * 请求会多 20~30 秒（一次性），生产环境可配置 {@code preload=true} 或
+     * <p>默认懒加载：首次擦除（不再区分背景复杂度）时加载 197MB 模型；
+     * 若在启动阶段就预加载，纯色/简单背景场景也会常驻 RSS 200MB+。懒加载后首次
+     * 擦除请求会多 20~30 秒（一次性），生产环境可配置 {@code preload=true} 或
      * 启动后异步 warmup 折中。</p>
      */
     @PostConstruct
@@ -75,7 +75,7 @@ public class LamaInpaintService {
         if (properties.isPreload()) {
             loadModel();
         } else {
-            log.info("LaMa 模型延迟加载：首次复杂背景擦除时加载（约 20~30 秒）");
+            log.info("LaMa 模型延迟加载：首次擦除时加载（约 20~30 秒）");
         }
     }
 
@@ -104,6 +104,13 @@ public class LamaInpaintService {
             this.env = OrtEnvironment.getEnvironment();
             OrtSession.SessionOptions opts = new OrtSession.SessionOptions();
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+            // P1-4：限制 ONNX 线程，避免 2 并发下互相抢核；0 时按 min(8, cores/2) 自动推断
+            int threads = properties.getIntraOpNumThreads();
+            if (threads <= 0) {
+                threads = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors() / 2));
+            }
+            opts.setIntraOpNumThreads(threads);
+            log.info("LaMa ONNX 线程数：{}", threads);
             this.session = env.createSession(modelPath.toString(), opts);
 
             // 用自省结果校验接口，避免模型版本不匹配时推理阶段才报错

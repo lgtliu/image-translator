@@ -71,6 +71,11 @@ public final class TextBudgetSplitter {
                 int breakpoint = lastBreak(value, cursor, end);
                 if (breakpoint > cursor + minChars - 1) {
                     cut = breakpoint;
+                } else {
+                    // 找不到标点/空格断点时，禁止把切点落在字母数字串（编号/尺寸/英文词）
+                    // 内部：回退到 token 起点，让整个 token 归入后段（详情-24 实测
+                    // 「202273」被按权重硬切成两段）。中文不受影响，仅吸附 ASCII 词。
+                    cut = snapOutOfToken(value, cursor, end, maxEnd);
                 }
             }
             parts.add(value.substring(Math.min(cursor, cut), Math.max(cursor, cut)).trim());
@@ -92,6 +97,39 @@ public final class TextBudgetSplitter {
             }
         }
         return -1;
+    }
+
+    /**
+     * 把落在 ASCII 字母数字串内部的切点吸附到词边界。
+     *
+     * <p>优先回退到 token 起点（整个 token 归入后段，保证值行拿到完整编号）；
+     * token 起点已在段首时改为越过 token 结尾（不超过 maxEnd）。</p>
+     */
+    private static int snapOutOfToken(String text, int from, int cut, int maxEnd) {
+        if (cut <= from || cut >= text.length()) {
+            return cut;
+        }
+        if (!isAsciiWord(text.charAt(cut - 1)) || !isAsciiWord(text.charAt(cut))) {
+            return cut;
+        }
+        int start = cut;
+        while (start > from && isAsciiWord(text.charAt(start - 1))) {
+            start--;
+        }
+        if (start > from) {
+            return start;
+        }
+        int endOfToken = cut;
+        while (endOfToken < maxEnd && endOfToken < text.length()
+                && isAsciiWord(text.charAt(endOfToken))) {
+            endOfToken++;
+        }
+        return Math.max(cut, Math.min(maxEnd, endOfToken));
+    }
+
+    /** 是否为 ASCII 字母/数字（token 判定只针对拉丁字符与数字，中文任意可切）。 */
+    private static boolean isAsciiWord(char ch) {
+        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
     }
 
     private static double safeWeight(Double weight) {

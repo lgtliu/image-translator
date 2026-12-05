@@ -192,6 +192,19 @@ public class TextBlockBuilder {
             if (repeatedLetter || symbolJunk) {
                 return true;
             }
+            /*
+             * 判据五（中文重复字形）：图形被识别成同一汉字重复（森宝详情-3 的红色
+             * 虚线箭头 → 「品品」），置信度同样可能很高。与拉丁重复串对称处理：
+             * 去掉非汉字后只剩 2~4 个完全相同汉字时判为图标噪声。
+             * 正常中文标签（「谢谢」「人人」）也是重复字，但它们是真实语义；
+             * 用「框落在图片主体上 + 原文极短」进一步约束：
+             * 面积占比 <1.5% 的重复汉字框视为图案（商品图上的箭头/花纹）。
+             */
+            String hanzi = text.replaceAll("[^\\u4e00-\\u9fff]", "");
+            if (hanzi.length() >= 2 && hanzi.length() <= 4
+                    && hanzi.chars().distinct().count() == 1 && areaRatio < 0.015) {
+                return true;
+            }
         }
         return false;
     }

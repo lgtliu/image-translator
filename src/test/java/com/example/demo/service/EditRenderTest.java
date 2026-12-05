@@ -149,6 +149,126 @@ class EditRenderTest {
         assertTrue(darkPixels(result.image(), box) < 6, "隐藏后框内仍有笔画");
     }
 
+    @Test
+    @DisplayName("拖拽移动：文字画在新位置，旧位置干净，越界坐标被钳制回图内")
+    void movingBlockChangesPosition() {
+        Rectangle box = new Rectangle(20, 20, 240, 40);
+        BufferedImage source = whiteWithText("Hello", box);
+        ImageRenderService service = renderService();
+        EditRenderService editService = new EditRenderService(layoutEngine(), service);
+
+        ImageRenderService.EditableOutcome outcome =
+                service.renderEditable(source, List.of(line("Hello", box)), List.of("你好"), "zh-CN");
+        EditableBlock block = outcome.blocks().get(0);
+
+        // 合法移动：(20,20) -> (60,60)
+        EditableBlock moved = block.patch(null, null, null, 60, 60).clampedTo(320, 120);
+        assertEquals(60, moved.x(), "移动后的横坐标不对");
+        assertEquals(60, moved.y(), "移动后的纵坐标不对");
+        EditRenderService.Result result = editService.render(outcome.base(), List.of(moved), "zh-CN");
+        assertEquals(60, result.blocks().get(0).x(), "重绘结果没有保留新坐标");
+        assertTrue(darkPixels(result.image(), new Rectangle(60, 60, 240, 40)) > 6,
+                "移动后新位置没有画出文字");
+        assertTrue(darkPixels(result.image(), box) < 6, "旧位置仍残留文字");
+
+        // 越界钳制：拖到 (5000,5000) 应被拉回图内，而不是整块丢失
+        EditableBlock out = block.patch(null, null, null, 5000, 5000).clampedTo(320, 120);
+        EditRenderService.Result outResult = editService.render(outcome.base(), List.of(out), "zh-CN");
+        assertTrue(outResult.blocks().get(0).x() >= 0 && outResult.blocks().get(0).x() < 320,
+                "越界坐标没有被钳制回图内");
+        assertTrue(darkPixels(outResult.image(), new Rectangle(0, 0, 320, 120)) > 6,
+                "钳制后的块没有被绘制");
+    }
+
+    @Test
+    @DisplayName("补丁可改颜色与对齐：字段回写生效，非法对齐保持原值")
+    void patchColorAndAlign() {
+        Rectangle box = new Rectangle(20, 20, 240, 40);
+        BufferedImage source = whiteWithText("Hello", box);
+        ImageRenderService service = renderService();
+
+        ImageRenderService.EditableOutcome outcome =
+                service.renderEditable(source, List.of(line("Hello", box)), List.of("你好"), "zh-CN");
+        EditableBlock block = outcome.blocks().get(0);
+
+        EditableBlock patched = block.patch(null, null, null, null, null, 0xFF0000, "CENTER");
+        assertEquals(0xFF0000, patched.colorRgb(), "颜色补丁没有生效");
+        assertEquals("CENTER", patched.align(), "对齐补丁没有生效");
+        assertEquals(block.x(), patched.x(), "未提交的坐标不应变化");
+
+        EditableBlock badAlign = block.patch(null, null, null, null, null, null, "not-an-align");
+        assertEquals(block.align(), badAlign.align(), "非法对齐值应保持原值");
+
+        EditRenderService editService = new EditRenderService(layoutEngine(), service);
+        EditRenderService.Result result = editService.render(outcome.base(), List.of(patched), "zh-CN");
+        assertEquals("CENTER", result.blocks().get(0).align(), "重绘结果没有保留新对齐");
+        // 红字在白底上不算「暗像素」，改判非白像素
+        assertTrue(nonWhitePixels(result.image(), box) > 6, "改色后重绘没有画出文字");
+        // 新颜色确实被用上了：框内应出现明显偏红的像素
+        assertTrue(redPixels(result.image(), box) > 6, "重绘没有使用补丁指定的颜色");
+    }
+
+    @Test
+    @DisplayName("缩放补丁：宽高与字号一起生效，中心保持不动")
+    void resizePatchScalesAroundCenter() {
+        // 用大图：放大一倍后框仍在图内，验证中心不因钳制漂移
+        Rectangle box = new Rectangle(200, 100, 240, 40);
+        BufferedImage source = whiteWithText("Hello", box, 640, 240);
+        ImageRenderService service = renderService();
+        EditRenderService editService = new EditRenderService(layoutEngine(), service);
+
+        ImageRenderService.EditableOutcome outcome =
+                service.renderEditable(source, List.of(line("Hello", box)), List.of("你好"), "zh-CN");
+        EditableBlock block = outcome.blocks().get(0);
+        int cx0 = block.x() + block.width() / 2;
+        int cy0 = block.y() + block.height() / 2;
+
+        // 与前端一致：缩放时由前端算好新 x/y 保持中心，宽高字号同步翻倍
+        int nw = block.width() * 2, nh = block.height() * 2;
+        EditableBlock bigger = block.patch(null, block.fontSize() * 2, null,
+                cx0 - nw / 2, cy0 - nh / 2, nw, nh, null, null, null).clampedTo(640, 240);
+        assertEquals(nw, bigger.width(), "宽度补丁没有生效");
+        assertEquals(nh, bigger.height(), "高度补丁没有生效");
+        assertEquals(cx0, bigger.x() + bigger.width() / 2, "缩放后中心横坐标漂移");
+        assertEquals(cy0, bigger.y() + bigger.height() / 2, "缩放后中心纵坐标漂移");
+
+        EditRenderService.Result result = editService.render(outcome.base(), List.of(bigger), "zh-CN");
+        assertTrue(nonWhitePixels(result.image(), new Rectangle(0, 0, 640, 240)) > 6,
+                "放大后没有绘制文字");
+        assertTrue(result.blocks().get(0).fontSize() > block.fontSize(),
+                "放大后实际字号没有变大");
+    }
+
+    @Test
+    @DisplayName("旋转补丁：角度归一化并保留，重绘按旋转绘制")
+    void rotatePatchAppliesRotation() {
+        Rectangle box = new Rectangle(20, 20, 240, 40);
+        BufferedImage source = whiteWithText("Hello", box);
+        ImageRenderService service = renderService();
+        EditRenderService editService = new EditRenderService(layoutEngine(), service);
+
+        ImageRenderService.EditableOutcome outcome =
+                service.renderEditable(source, List.of(line("Hello", box)), List.of("你好"), "zh-CN");
+        EditableBlock block = outcome.blocks().get(0);
+
+        // 30 度直接生效；等价的 390 度应归一化为 30 度
+        EditableBlock tilted = block.patch(null, null, null, null, null,
+                null, null, null, null, 30f);
+        assertEquals(30f, tilted.rotation(), 0.01f, "旋转补丁没有生效");
+        EditableBlock wrapped = block.patch(null, null, null, null, null,
+                null, null, null, null, 390f);
+        assertEquals(30f, wrapped.rotation(), 0.01f, "等价角度没有归一化");
+
+        // 旋转 30 度后的绘制必须与不旋转明显不同（字形整体倾斜）
+        EditRenderService.Result straight = editService.render(outcome.base(), List.of(block), "zh-CN");
+        EditRenderService.Result result = editService.render(outcome.base(), List.of(tilted), "zh-CN");
+        assertEquals(30f, result.blocks().get(0).rotation(), 0.01f, "重绘结果没有保留旋转角度");
+        assertTrue(pixelDiff(result.image(), straight.image(), box) > 20,
+                "旋转 30 度后绘制没有变化，说明旋转没有生效");
+        assertTrue(nonWhitePixels(result.image(), new Rectangle(0, 0, 320, 120)) > 6,
+                "旋转后整图没有绘制文字");
+    }
+
     // ---------- 辅助 ----------
 
     private OcrLine line(String text, Rectangle box) {
@@ -167,9 +287,14 @@ class EditRenderTest {
         return image;
     }
 
-    /** 白底 + 框内一段近黑原文，模拟真实图片。 */
+    /** 白底 + 框内一段近黑原文，模拟真实图片（默认 320×120）。 */
     private BufferedImage whiteWithText(String text, Rectangle box) {
-        BufferedImage image = white(320, 120);
+        return whiteWithText(text, box, 320, 120);
+    }
+
+    /** 白底 + 框内一段近黑原文，画布尺寸可指定（缩放/旋转用大图测试）。 */
+    private BufferedImage whiteWithText(String text, Rectangle box, int width, int height) {
+        BufferedImage image = white(width, height);
         Graphics2D g = image.createGraphics();
         try {
             g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
@@ -192,6 +317,36 @@ class EditRenderTest {
                 int rgb = image.getRGB(x, y) & 0xFFFFFF;
                 int gray = ((rgb >> 16) & 0xFF) + ((rgb >> 8) & 0xFF) + (rgb & 0xFF);
                 if (gray < 200) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    /** 非白像素数（抗锯齿边缘也计入），用于彩色文字的存在性判断。 */
+    private int nonWhitePixels(BufferedImage image, Rectangle area) {
+        int count = 0;
+        for (int y = Math.max(0, area.y); y < Math.min(image.getHeight(), area.y + area.height); y++) {
+            for (int x = Math.max(0, area.x); x < Math.min(image.getWidth(), area.x + area.width); x++) {
+                if ((image.getRGB(x, y) & 0xFFFFFF) != 0xFFFFFF) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    /** 偏红像素数（R 明显高于 G/B），用于验证补丁颜色真的被用上。 */
+    private int redPixels(BufferedImage image, Rectangle area) {
+        int count = 0;
+        for (int y = Math.max(0, area.y); y < Math.min(image.getHeight(), area.y + area.height); y++) {
+            for (int x = Math.max(0, area.x); x < Math.min(image.getWidth(), area.x + area.width); x++) {
+                int rgb = image.getRGB(x, y);
+                int r = (rgb >> 16) & 0xFF;
+                int g = (rgb >> 8) & 0xFF;
+                int b = rgb & 0xFF;
+                if (r > 140 && r > g + 60 && r > b + 60) {
                     count++;
                 }
             }
@@ -233,6 +388,6 @@ class EditRenderTest {
         LayoutEngine engine = new LayoutEngine(new TextBlockBuilder(new ScriptDetector()),
                 new LayoutPlanner(), new TextPainter(), layout);
         return new ImageRenderService(lama, auditor, gate, lamaProps, engine, layout,
-                refinedEraser, refineProps);
+                refinedEraser, refineProps, new ImageDamageDetector());
     }
 }

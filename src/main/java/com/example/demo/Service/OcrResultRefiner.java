@@ -125,6 +125,8 @@ public class OcrResultRefiner {
     private final StructureAnalyzer structureAnalyzer;
     /** 单个语义单元最多包含几个原始行；超过则停止合并。 */
     private final int mergeMaxParts;
+    /** 品类词表纠错：低置信短中文行的形近字修正（第四批）。 */
+    private final OcrDomainCorrector domainCorrector;
 
     public OcrResultRefiner(PpOcrProperties properties, LayoutEngine layoutEngine,
                             LayoutProperties layoutProperties) {
@@ -139,6 +141,7 @@ public class OcrResultRefiner {
         this.layoutProperties = layoutProperties;
         this.structureAnalyzer = structureAnalyzer;
         this.mergeMaxParts = Math.max(1, layoutProperties.getMergeMaxParts());
+        this.domainCorrector = new OcrDomainCorrector(properties);
     }
 
     /**
@@ -149,6 +152,14 @@ public class OcrResultRefiner {
      * @return 已完成过滤、清洗、合并的语义单元列表（按阅读顺序）
      */
     public List<OcrLine> refine(List<OcrLine> raw, BufferedImage image) {
+        return refine(raw, image, null);
+    }
+
+    /** P2-2：带照片区跳过计数的整理入口。 */
+    public List<OcrLine> refine(List<OcrLine> raw, BufferedImage image, int[] photoSkippedOut) {
+        if (photoSkippedOut != null && photoSkippedOut.length > 0) {
+            photoSkippedOut[0] = 0;
+        }
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
@@ -171,6 +182,8 @@ public class OcrResultRefiner {
             if (text.isBlank()) {
                 continue;
             }
+            // 第四批：低置信短行的品类形近字纠错（使用设销书 → 使用说明书）
+            text = domainCorrector.correct(text, line.getConfidence());
             kept.add(new OcrLine(text, line.getBounds(), line.getWordBoxes(), line.getConfidence()));
         }
 
@@ -190,8 +203,17 @@ public class OcrResultRefiner {
             structured.add(candidate);
         }
 
+        // 第 1.6 步（第六批）：商品照片内印刷文字保护——照片区域内的行不参与擦除回写
+        int[] photoSkipped = new int[1];
+        List<OcrLine> photoSafe = properties.isPhotoPrintProtectEnabled()
+                ? PhotoRegionFilter.filter(structured, image, photoSkipped)
+                : structured;
+        if (photoSkippedOut != null && photoSkippedOut.length > 0) {
+            photoSkippedOut[0] = photoSkipped[0];
+        }
+
         // 第 2 步：同一区域重复检出的框只保留一个（多尺度识别会重复）
-        List<OcrLine> unique = dedupe(structured);
+        List<OcrLine> unique = dedupe(photoSafe);
 
         // 第 3 步：合并为语义单元（同一视觉行 + 多行标题/短语；段落行、表格跨列不合并）
         List<OcrLine> merged = mergeBlocks(unique);
@@ -200,7 +222,7 @@ public class OcrResultRefiner {
         List<OcrLine> ordered = ReadingOrder.sort(merged,
                 ReadingOrder.Mode.parse(layoutProperties.getReadingOrder()), structure.tables());
         log.info("OCR 整理：原始 {} 行 → 有效 {} 行 → 语义单元 {} 个（阅读顺序 {}，表格 {}）",
-                raw.size(), structured.size(), ordered.size(), layoutProperties.getReadingOrder(),
+                raw.size(), photoSafe.size(), ordered.size(), layoutProperties.getReadingOrder(),
                 structure.tables().size());
         return ordered;
     }
@@ -251,7 +273,37 @@ public class OcrResultRefiner {
         if (effective == 1) {
             return true;
         }
+        /*
+         * P1-5：非表格 2~3 字符的纯数字/大写短串（O/DO/OA/11/883/UB/GO/OW）
+         * 是 OCR 噪声高发形态；常见单位与尺码白名单放行，避免误伤 5V/2.4G/XL。
+         */
+        if (effective >= 2 && effective <= 3 && isNoiseShortToken(trimmed)) {
+            return true;
+        }
         return effective <= 3 && line.getConfidence() < 0.5 && !hasStandardVowel(trimmed);
+    }
+
+    /** 单位/尺码白名单：这些 2~3 字符短串有真实语义，不按噪声丢弃。 */
+    private static final Set<String> NOISE_ALLOWLIST = Set.of(
+            "CM", "MM", "ML", "KG", "G", "V", "MAH", "GB", "TB", "MB",
+            "XL", "XXL", "S", "M", "L", "USB", "LED", "APP", "PCS", "PC",
+            "2.4G", "5V", "12V", "3D", "4G", "5G");
+
+    /** 纯数字、纯大写字母或「数字+大写单位」的短串视为噪声候选。 */
+    private boolean isNoiseShortToken(String text) {
+        String compact = text.replaceAll("[\\s.\\-]", "").toUpperCase();
+        if (compact.isEmpty() || NOISE_ALLOWLIST.contains(compact)
+                || NOISE_ALLOWLIST.contains(text.toUpperCase())) {
+            return false;
+        }
+        boolean allDigits = true;
+        boolean allUpper = true;
+        for (int i = 0; i < compact.length(); i++) {
+            char ch = compact.charAt(i);
+            if (!Character.isDigit(ch)) allDigits = false;
+            if (!(ch >= 'A' && ch <= 'Z')) allUpper = false;
+        }
+        return allDigits || allUpper;
     }
 
     private boolean hasStandardVowel(String text) {
@@ -370,6 +422,8 @@ public class OcrResultRefiner {
         // 送翻后模型容易把中英混排当成一个词，识别结果也会因长度比较被短串顶替。
         text = text.replaceAll("([\\u2E80-\\u9FFF])([A-Za-z])", "$1 $2")
                 .replaceAll("([A-Za-z])([\\u2E80-\\u9FFF])", "$1 $2");
+        // 中文紧跟「数字+字母」型号（特技3D、屏幕2K）时也断开；纯数字/单位（250毫安、6-8分钟）不动
+        text = text.replaceAll("([\\u2E80-\\u9FFF])(?=\\d+[A-Za-z])", "$1 ");
 
         // 数字紧跟英文单词时补空格：6Layers / 6Nested → 6 Layers / 6 Nested
         text = text.replaceAll("(?<![A-Za-z])([0-9])([A-Z][a-z]{2,})", "$1 $2")
@@ -441,6 +495,14 @@ public class OcrResultRefiner {
     private String segmentWord(String word) {
         String lower = word.toLowerCase();
         if (COMMON_WORDS.contains(lower)) {
+            return word;
+        }
+        /*
+         * 全大写串不做 DP 断词：商标/徽标（BESTA、BES）全是大写，DP 会把它切成
+         * 「BEST A」这类看起来像正文的假词，反而更难过滤。商品图里的大写标语
+         * 通常已经带空格，真正需要断词的是句首大写或全小写的粘连串。
+         */
+        if (word.equals(word.toUpperCase())) {
             return word;
         }
         int n = lower.length();
@@ -551,7 +613,9 @@ public class OcrResultRefiner {
             changed = false;
             for (int i = 0; i < result.size(); i++) {
                 for (int j = i + 1; j < result.size(); j++) {
-                    if (canMerge(result.get(i), result.get(j))) {
+                    if (canMerge(result.get(i), result.get(j))
+                            && !(isVerticalPair(result.get(i), result.get(j))
+                                 && blockedByColumnNeighbor(result, i, j))) {
                         result.set(i, merge(result.get(i), result.get(j)));
                         result.remove(j);
                         changed = true;
@@ -641,8 +705,15 @@ public class OcrResultRefiner {
         }
         double maxH = Math.max(a.height, b.height);
         double minH = Math.min(a.height, b.height);
-        // 字号差异过大，视为不同层级元素
-        if (Math.abs(a.height - b.height) > properties.getMergeHeightDiffRatio() * maxH) {
+        /*
+         * 字号差异按「原始组成行」比较，而不是合并后的外接框：多行块合并后外接框
+         * 高度会翻倍，继续用外接框会让它和更大的标题「看起来差不多高」，把
+         * 详情-1 的 MINI 主标题与两行副标题揉成一个语义单元（第四批实测）。
+         */
+        double firstLineH = componentHeight(first);
+        double secondLineH = componentHeight(second);
+        double maxLineH = Math.max(firstLineH, secondLineH);
+        if (Math.abs(firstLineH - secondLineH) > properties.getMergeHeightDiffRatio() * maxLineH) {
             return false;
         }
         /*
@@ -669,12 +740,123 @@ public class OcrResultRefiner {
                 && hGap <= gapRatio * minH) {
             return true;
         }
+        /*
+         * 守卫（第六批）：短「标签+数值」不竖排合并。数值/编号行并入标签单元后，
+         * 译文要按行框权重切分，数字串没有断点会被硬切（详情-24 实测）。
+         */
+        if (isShortLine(first.getText()) && isShortLine(second.getText())
+                && (valueLike(first.getText()) || valueLike(second.getText()))) {
+            return false;
+        }
         // 情形 2：上下行（水平有重叠 + 行间距小）
         double overlap = horizontalOverlap(a, b);
         if (overlap >= 0.3 && vGap <= gapRatio * minH) {
             return true;
         }
+        /*
+         * P2-1：标语块（2~4 行）允许更大行距，但必须非表格、非段落、同对齐、
+         * 同字号（上方已校验）、几何锚点一致。正文段落仍由结构守卫拦住。
+         */
+        return isSloganPair(first, second, a, b, vGap, combinedParts);
+    }
+
+    /** 是否为上下行：垂直中心差超过半行高，且水平有重叠。 */
+    private boolean isVerticalPair(OcrLine a, OcrLine b) {
+        Rectangle ra = a.getBounds();
+        Rectangle rb = b.getBounds();
+        double centerDiff = Math.abs(ra.getCenterY() - rb.getCenterY());
+        return centerDiff > Math.min(ra.height, rb.height) * 0.5
+                && horizontalOverlap(ra, rb) >= 0.2;
+    }
+
+    /**
+     * P2-1：左右分栏判据。若待合并的上下行在同一横向带内还有另一列文本，
+     * 说明这是多栏排版而非单列标语，禁止合并以保持阅读顺序。
+     */
+    private boolean blockedByColumnNeighbor(List<OcrLine> lines, int i, int j) {
+        OcrLine a = lines.get(i);
+        OcrLine b = lines.get(j);
+        Rectangle union = a.getBounds().union(b.getBounds());
+        Rectangle region = commonStructure(a).regionBounds();
+        if (region != null && union.width >= region.width * 0.85) {
+            return false;
+        }
+        for (int k = 0; k < lines.size(); k++) {
+            if (k == i || k == j) continue;
+            Rectangle other = lines.get(k).getBounds();
+            if (other.y + other.height <= union.y || other.y >= union.y + union.height) continue;
+            double sideOverlapA = horizontalOverlap(a.getBounds(), other);
+            double sideOverlapB = horizontalOverlap(b.getBounds(), other);
+            if (sideOverlapA < 0.1 && sideOverlapB < 0.1) {
+                return true;
+            }
+        }
         return false;
+    }
+
+    /** P2-1：是否为可整体翻译的标语相邻行。 */
+    private boolean isSloganPair(OcrLine first, OcrLine second, Rectangle a, Rectangle b,
+                                 double vGap, int combinedParts) {
+        if (combinedParts < 2 || combinedParts > 4) {
+            return false;
+        }
+        LineStructure sa = commonStructure(first);
+        LineStructure sb = commonStructure(second);
+        if (sa.inTable() || sb.inTable() || sa.inParagraph() || sb.inParagraph()) {
+            return false;
+        }
+        if (sa.alignment() != sb.alignment() || sa.alignment() == LineStructure.Alignment.JUSTIFY) {
+            return false;
+        }
+        double lineH = Math.max(componentHeight(first), componentHeight(second));
+        if (vGap < -2 || vGap > 1.25 * lineH) {
+            return false;
+        }
+        if (horizontalOverlap(a, b) < 0.2) {
+            return false;
+        }
+        double minW = Math.min(a.width, b.width);
+        return switch (sa.alignment()) {
+            case LEFT -> Math.abs(a.x - b.x) <= 0.12 * minW;
+            case RIGHT -> Math.abs((a.x + a.width) - (b.x + b.width)) <= 0.12 * minW;
+            case CENTER -> Math.abs(a.getCenterX() - b.getCenterX()) <= 0.15 * minW;
+            default -> false;
+        };
+    }
+
+    /** 多行单元的共同对齐；表格/段落行一律不参与标语对齐继承。 */
+    private LineStructure.Alignment commonAlignment(List<OcrLine> parts) {
+        if (parts.isEmpty()) return null;
+        LineStructure.Alignment common = null;
+        for (OcrLine part : parts) {
+            LineStructure s = part.getStructure();
+            if (s.inTable() || s.inParagraph()) return null;
+            if (common == null) {
+                common = s.alignment();
+            } else if (common != s.alignment()) {
+                return null;
+            }
+        }
+        return common;
+    }
+
+    /** 取语义单元中第一组成行的结构标注；合并单元自身结构为 none 时从 parts 取。 */
+    private LineStructure commonStructure(OcrLine line) {
+        if (!line.getStructure().inTable() && !line.getStructure().inParagraph()) {
+            return line.getStructure();
+        }
+        List<OcrLine> parts = componentsOf(line);
+        return parts.isEmpty() ? line.getStructure() : parts.get(0).getStructure();
+    }
+
+    /** 短行：去空白后 ≤14 字符（标签/数值/品名行的量级），用于数值合并守卫。 */
+    private boolean isShortLine(String text) {
+        return text != null && text.replaceAll("\\s+", "").length() <= 14;
+    }
+
+    /** 数值形态：含 ≥3 位连续数字（货号/颗粒数/尺寸等），竖排合并会造成译文硬切。 */
+    private boolean valueLike(String text) {
+        return text != null && text.matches(".*\\d{3,}.*");
     }
 
     /**
@@ -719,8 +901,15 @@ public class OcrResultRefiner {
         boxes.addAll(second.getWordBoxes());
         List<OcrLine> parts = new ArrayList<>(componentsOf(first));
         parts.addAll(componentsOf(second));
-        // 合并单元只服务翻译上下文；结构标注留在 parts 上，绘制阶段按原始行还原
-        return new OcrLine(text, union, boxes, confidence, parts, LineStructure.none());
+        /*
+         * 合并单元只服务翻译上下文；结构标注留在 parts 上，绘制阶段按原始行还原。
+         * P2-1：非段落/非表格的多行标语保留共同对齐，便于 3~4 行链式合并。
+         */
+        LineStructure.Alignment common = commonAlignment(parts);
+        LineStructure structure = common == null
+                ? LineStructure.none()
+                : LineStructure.none().withAlignment(common);
+        return new OcrLine(text, union, boxes, confidence, parts, structure);
     }
 
     /**
@@ -731,6 +920,15 @@ public class OcrResultRefiner {
      */
     private List<OcrLine> componentsOf(OcrLine line) {
         return line.getParts().isEmpty() ? List.of(line) : line.getParts();
+    }
+
+    /** 语义单元内原始行的最大行高：合并后外接框高度不再代表字号。 */
+    private double componentHeight(OcrLine line) {
+        double height = 0;
+        for (OcrLine part : componentsOf(line)) {
+            height = Math.max(height, part.getBounds().height);
+        }
+        return height;
     }
 
     private String joinText(String a, String b, Rectangle boxA, Rectangle boxB) {
@@ -751,10 +949,50 @@ public class OcrResultRefiner {
             second = boxA.x <= boxB.x ? b : a;
         }
         // 中文与中文直接相连；任一侧含拉丁字母/数字时用空格分隔（P1-01）
+        /*
+         * 上下两行合并成翻译语义块时补一个空格：中文行内不加空格是对的，
+         * 但「定高悬浮」+「耐摔好玩」「一键起飞」+「一键降落」是两个独立标签，
+         * 直接拼成「定高悬浮耐摔好玩」会让人误读成一个短语（第四批详情图实测）。
+         * 同视觉行的左右片段仍按 TextBudgetSplitter 的规则处理。
+         */
+        if (vertical && hasCjk(first) && hasCjk(second)) {
+            return first.trim() + " " + second.trim();
+        }
+        /*
+         * 中文与 1~2 位字母/数字相接时也补空格：`360°特技` + `3D翻滚` 里的「3D」
+         * 只有两个字符，TextBudgetSplitter 的英文侧判定（≥3 字母）不会触发，
+         * 会拼成「特技3D」。这里只处理接缝，不改变行内已有的空格。
+         */
+        if (needsCjkAsciiSpace(first, second)) {
+            return first.trim() + " " + second.trim();
+        }
         return TextBudgetSplitter.join(first, second);
     }
 
     private boolean hasCjk(String text) {
         return text != null && text.chars().anyMatch(c -> c >= 0x2E80 && c <= 0x9FFF);
+    }
+
+    /** 两段文本在中/英文（数字）接缝处是否需要补一个空格。 */
+    private boolean needsCjkAsciiSpace(String a, String b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        String left = a.trim();
+        String right = b.trim();
+        if (left.isEmpty() || right.isEmpty()) {
+            return false;
+        }
+        char l = left.charAt(left.length() - 1);
+        char r = right.charAt(0);
+        return (isCjkChar(l) && isAsciiAlnum(r)) || (isAsciiAlnum(l) && isCjkChar(r));
+    }
+
+    private boolean isCjkChar(char ch) {
+        return ch >= 0x4E00 && ch <= 0x9FFF;
+    }
+
+    private boolean isAsciiAlnum(char ch) {
+        return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
     }
 }

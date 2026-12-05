@@ -29,6 +29,14 @@ public interface OcrService {
      */
     List<OcrLine> recognize(BufferedImage image, String lang);
 
+    /** P2-2：带照片区跳过计数的识别入口；默认实现写 0，保持旧实现兼容。 */
+    default List<OcrLine> recognize(BufferedImage image, String lang, int[] photoSkippedOut) {
+        if (photoSkippedOut != null && photoSkippedOut.length > 0) {
+            photoSkippedOut[0] = 0;
+        }
+        return recognize(image, lang);
+    }
+
     /**
      * 自动检测图片中文字的语言，并完成识别。
      *
@@ -44,6 +52,14 @@ public interface OcrService {
      * @return 检测到的语言代码 + 该语言下的识别结果
      */
     OcrDetection detectLanguage(BufferedImage image);
+
+    /** P2-2：带照片区跳过计数的自动检测；默认实现写 0。 */
+    default OcrDetection detectLanguage(BufferedImage image, int[] photoSkippedOut) {
+        if (photoSkippedOut != null && photoSkippedOut.length > 0) {
+            photoSkippedOut[0] = 0;
+        }
+        return detectLanguage(image);
+    }
 
     /**
      * 查询当前环境实际可用的 Tesseract 语言代码。

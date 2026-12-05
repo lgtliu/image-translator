@@ -272,22 +272,36 @@ public class LlmTranslationService {
     }
 
     /** 目标为中文时，译文拉丁字母占比 > 0.5 视为没翻出来，不纳入一致性提示。 */
+    /**
+     * 译文是否仍是「源语言」（即没翻译）。
+     *
+     * <p>2026-11-28 修复：原实现只检查「目标=中文时译文仍是英文」，目标=英文时直接
+     * {@code return false}。中译英时模型偶尔原样吐回整段中文（森宝详情-2/详情-15 的
+     * 长段落实测复现），单行重试与译文回检全部失效，中文原文被当成 no-op 留在成图。
+     * 现在按目标语言双向判定：目标是中文就查拉丁字母占比，目标是英文/其他 languages
+     * 就查 CJK 占比，任一侧超过 0.5 都判为未翻译，触发单行重试。</p>
+     */
     private boolean looksUntranslated(String text, String targetLang) {
-        if (targetLang == null || !targetLang.toLowerCase().startsWith("zh")) {
-            return false;
-        }
-        int latin = 0;
-        int letters = 0;
+        boolean toChinese = targetLang != null && targetLang.toLowerCase().startsWith("zh");
+        int latin = 0, cjk = 0, letters = 0;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
-            if (Character.isLetter(c)) {
-                letters++;
-                if (c < 0x250) {
-                    latin++;
-                }
+            if (!Character.isLetter(c)) {
+                continue;
+            }
+            letters++;
+            if (c < 0x250) {
+                latin++;
+            } else if (c >= 0x4E00 && c <= 0x9FFF) {
+                cjk++;
             }
         }
-        return letters > 0 && (double) latin / letters > 0.5;
+        if (letters == 0) {
+            return false;
+        }
+        // 目标中文：拉丁字母占多数 = 没翻；目标英文/其他：CJK 占多数 = 没翻
+        return toChinese ? (double) latin / letters > 0.5
+                         : (double) cjk / letters > 0.5;
     }
 
     /**
@@ -468,12 +482,27 @@ public class LlmTranslationService {
                 .append("keep jokes and puns working in the target language, drop English articles/prepositions ")
                 .append("instead of translating them literally, and never produce stiff literal phrases ")
                 .append("such as 'makes them work for the joke' word-by-word. ")
+                /*
+                 * 词间空格（详情-1 翻译图出现 "Hand TowelPlush Toy" 黏连）：
+                 * 相邻的「小写字母 + 大写字母」是英文单词被拼在一起的典型信号，
+                 * 明确要求模型保留词间空格，避免绘制到图上后无法自动断词。
+                 */
+                .append("(7) when the target uses the Latin alphabet, keep a single normal space ")
+                .append("between adjacent words — never concatenate words ")
+                .append("(e.g. write 'Towel Plush', NOT 'TowelPlush'); ")
                 // 新增：数字/专名保留、禁止给译文加引号或前缀、无语义项原样返回
                 .append("(8) keep digits, dates, URLs, emails, brand names and all-caps abbreviations unchanged; ")
                 .append("(9) never wrap a translation in quotes or markdown, never add prefixes like ")
                 .append("'Translation:' or '译文：'; ")
                 .append("(10) if an item has no linguistic content (e.g. '123' or '---'), return it unchanged. ")
+                .append("(11) map Chinese brackets 【】 to English parentheses () and 「」 to double quotes; ")
+                .append("never emit curly braces {} or single-quoted phrases. ")
                 .append("The strings are short texts extracted from an image, so keep translations concise.");
+        if (!isChinese(target)) {
+            prompt.append(" (12) The target language does not use Chinese characters: never keep any ")
+                  .append("Chinese character in the output; for Chinese aircraft designations use ")
+                  .append("H-20 / Y-20 / J-20 / Z-20, and keep model numbers unchanged.");
+        }
         // 目标语言为中文时追加固定搭配/玩法名称译法表
         if (isChinese(target)) {
             prompt.append(TranslationGlossary.promptSection());

@@ -72,6 +72,20 @@ class LayoutV2Test {
     }
 
     @Test
+    @DisplayName("P1-2 竖排标签：孤立窄高短行生成 -90° 槽位，本地绘制框宽高互换")
+    void verticalNarrowSlot() {
+        OcrRow row = new OcrRow("正面", new Rectangle(100, 100, 30, 90), 0.95f, 22f);
+        OcrBlock block = new OcrBlock("b0", List.of(row),
+                new Rectangle(100, 100, 30, 90), BlockRole.LABEL, "zho");
+        TextSlot slot = PLANNER.planSlot(row, block, new Rectangle(0, 0, 500, 500));
+        assertTrue(slot.vertical(), "孤立窄高短标签应自动竖排");
+        assertEquals(-90f, slot.rotation(), 0.01f);
+        assertEquals(90, slot.paintBounds().width, "旋转绘制框应以原框高度为宽度");
+        assertEquals(30, slot.paintBounds().height, "旋转绘制框应以原框宽度为高度");
+        assertTrue(slot.minFont() >= 9f, "竖排标签字号下限不得低于 9px");
+    }
+
+    @Test
     @DisplayName("S7 槽位绘制：长译文经 clip + 省略号后不越出槽位框")
     void paintNeverOverflowsSlot() {
         BufferedImage canvas = new BufferedImage(400, 300, BufferedImage.TYPE_INT_RGB);
@@ -133,6 +147,18 @@ class LayoutV2Test {
                 "纯数字无符号是正常规格标签");
         assertFalse(BUILDER.isIconNoise(line("3D", new Rectangle(400, 500, 60, 40), 0.95f), imageBounds),
                 "3D 是正常字符串");
+    }
+
+    @Test
+    @DisplayName("中文重复字形图标：红色虚线箭头被识别成「品品」应丢弃（森宝详情-3）")
+    void chineseRepeatedGlyphIconFiltered() {
+        Rectangle imageBounds = new Rectangle(0, 0, 790, 1021);
+        assertTrue(BUILDER.isIconNoise(line("品品", new Rectangle(582, 494, 51, 52), 0.9f), imageBounds),
+                "面积占比 0.33% 的重复汉字小框是图案噪声");
+        assertFalse(BUILDER.isIconNoise(line("底部导弹舱门可打开", new Rectangle(101, 397, 230, 26), 0.95f), imageBounds),
+                "正常中文长标签不得误杀");
+        assertFalse(BUILDER.isIconNoise(line("功能详解", new Rectangle(256, 51, 275, 77), 0.95f), imageBounds),
+                "正常中文标题不得误杀");
     }
 
     @Test

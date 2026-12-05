@@ -3,6 +3,10 @@ package com.example.demo.service;
 import com.example.demo.config.PpOcrProperties;
 import com.example.demo.model.OcrDetection;
 import com.example.demo.model.OcrLine;
+import ai.onnxruntime.NodeInfo;
+import ai.onnxruntime.OrtEnvironment;
+import ai.onnxruntime.OrtSession;
+import ai.onnxruntime.TensorInfo;
 import jakarta.annotation.PostConstruct;
 import net.dreamlu.mica.ai.ppocr.config.PPOcrV6Config;
 import net.dreamlu.mica.ai.ppocr.engine.PPOcrV6Engine;
@@ -11,6 +15,7 @@ import net.dreamlu.mica.ai.ppocr.utils.CropUtil;
 import nu.pattern.OpenCV;
 import org.opencv.core.CvType;
 import org.opencv.core.Mat;
+import org.opencv.core.Rect;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
@@ -21,11 +26,13 @@ import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.io.File;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 本地 PP-OCRv6 引擎（mica-ppocr-core），纯 ONNX 推理，零 PaddlePaddle 依赖。
@@ -99,12 +106,84 @@ public class PpOcrService {
                     .build();
             this.engine = new PPOcrV6Engine(config);
             this.available = true;
-            log.info("本地 PP-OCR 引擎初始化成功（tiny 模型，线程数 {}）",
-                    properties.getIntraOpNumThreads());
+            log.info("本地 PP-OCR 引擎初始化成功（{}，线程数 {}）",
+                    describeRecModel(properties.getRecModelPath()), properties.getIntraOpNumThreads());
+            verifyRecDictAlignment(rec, dict);
         } catch (Throwable e) {
             // 用 Throwable 捕获：原生库加载失败可能是 Error 而非 Exception
             log.warn("本地 PP-OCR 初始化失败，将降级到其他 OCR 引擎：{}", e.getMessage());
             this.available = false;
+        }
+    }
+
+    /**
+     * 从模型路径推断档位，仅用于启动日志（tiny/small/medium 由路径目录区分）。
+     *
+     * @param recModelPath 配置中的 rec 模型路径
+     * @return 可读的档位描述
+     */
+    private String describeRecModel(String recModelPath) {
+        if (recModelPath == null) {
+            return "未知档位";
+        }
+        String p = recModelPath.replace('\\', '/').toLowerCase();
+        for (String tier : new String[]{"tiny", "small", "medium"}) {
+            if (p.contains("/" + tier + "/")) {
+                return tier + " 档";
+            }
+        }
+        return "自定义";
+    }
+
+    /**
+     * 启动自检：rec 模型输出类别数必须等于「字典行数 + blank（+ 可选空格）」。
+     *
+     * <p>这是微调换模型时最容易踩的坑：只换 {@code rec.onnx} 不换 {@code dict.txt}（或反之），
+     * 推理不会报错，但索引与字符整体错位，识别结果是乱码。这里在启动时就把不匹配喊出来，
+     * 避免上线后才发现。</p>
+     *
+     * <p>两种合法配对：</p>
+     * <ul>
+     *   <li>{@code dict + 1}：空格已作为普通字符写在字典里（本地原 small 字典 18713 → 输出 18714）；</li>
+     *   <li>{@code dict + 2}：字典不含空格，空格由 PaddleOCR 在末尾追加（微调版 18708 → 输出 18710）。</li>
+     * </ul>
+     *
+     * <p>自检失败只记日志，不影响识别可用性（{@link #available} 保持 true）。</p>
+     *
+     * @param recModelPath 已解密/落地的 rec 模型路径
+     * @param dictPath     已落地的字典路径
+     */
+    private void verifyRecDictAlignment(String recModelPath, String dictPath) {
+        try {
+            int dictLines = 0;
+            for (String line : Files.readAllLines(new File(dictPath).toPath(), StandardCharsets.UTF_8)) {
+                if (!line.trim().isEmpty()) {
+                    dictLines++;
+                }
+            }
+            long recClasses;
+            try (OrtEnvironment env = OrtEnvironment.getEnvironment();
+                 OrtSession.SessionOptions opts = new OrtSession.SessionOptions();
+                 OrtSession session = env.createSession(recModelPath, opts)) {
+                Map<String, NodeInfo> outputs = session.getOutputInfo();
+                NodeInfo first = outputs.values().iterator().next();
+                long[] shape = ((TensorInfo) first.getInfo()).getShape();
+                recClasses = shape[shape.length - 1];
+            }
+            long plusOne = dictLines + 1L;
+            long plusTwo = dictLines + 2L;
+            if (recClasses == plusTwo) {
+                log.info("rec 模型自检通过：输出类别 {} = 字典 {} 行 + blank + 空格（空格类在解码时丢弃，由结果整理器重建）",
+                        recClasses, dictLines);
+            } else if (recClasses == plusOne) {
+                log.info("rec 模型自检通过：输出类别 {} = 字典 {} 行 + blank", recClasses, dictLines);
+            } else {
+                log.warn("rec 模型与字典不配对：模型输出类别 {}，字典 {} 行（应为 {} 或 {}）。"
+                        + "识别结果会整体错位，请确认 rec.onnx 与 dict.txt 来自同一次导出",
+                        recClasses, dictLines, plusOne, plusTwo);
+            }
+        } catch (Throwable e) {
+            log.debug("rec 模型自检跳过（无法读取模型元信息）：{}", e.getMessage());
         }
     }
 
@@ -125,7 +204,31 @@ public class PpOcrService {
      * @return 文本行列表
      */
     public List<OcrLine> recognize(BufferedImage image, String lang) {
-        return refiner.refine(toLines(runEngineMultiScale(image)), image);
+        return recognize(image, lang, null);
+    }
+
+    /** P2-2：带照片区跳过计数的识别入口。 */
+    public List<OcrLine> recognize(BufferedImage image, String lang, int[] photoSkippedOut) {
+        return refiner.refine(toLines(runEngineMultiScale(image)), image, photoSkippedOut);
+    }
+
+    /** P2-2：带照片区跳过计数的自动检测入口。 */
+    public OcrDetection detectLanguage(BufferedImage image, int[] photoSkippedOut) {
+        List<OcrLine> lines = recognize(image, "auto", photoSkippedOut);
+
+        int cjk = 0;
+        int latin = 0;
+        for (OcrLine line : lines) {
+            for (int i = 0; i < line.getText().length(); i++) {
+                char ch = line.getText().charAt(i);
+                if (ch >= 0x2E80 && ch <= 0x9FFF) cjk++;
+                else if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) latin++;
+            }
+        }
+        boolean chineseDominant = cjk >= 4 && latin <= cjk * 6;
+        String detected = chineseDominant ? "chi_sim" : "eng";
+        log.info("PP-OCR 自动检测源语言：{}（CJK={}, Latin={}）", detected, cjk, latin);
+        return new OcrDetection(detected, lines);
     }
 
     /**
@@ -544,6 +647,8 @@ public class PpOcrService {
                 combineParts(plan, recognized);
             }
             retryLowConfidence(plans);
+            // 第四批：行首被检测框切掉的字（「一键起飞」只框到「键起飞」）向左补齐
+            completeLeadingGlyphs(image, mat, plans);
 
             List<PPOcrV6Result> results = new ArrayList<>(plans.size());
             for (RecPlan plan : plans) {
@@ -567,7 +672,7 @@ public class PpOcrService {
 
     /** 单次检测框的识别计划：首轮占用的输入区间 + 分段拼接后的文本与分数。 */
     private static final class RecPlan {
-        private final int[][] box;
+        private int[][] box;
         private final Mat crop;
         private final int offset;
         private final int partCount;
@@ -615,8 +720,13 @@ public class PpOcrService {
         if (!properties.isRecEnhanceEnabled() || threshold <= 0 || budget <= 0 || plans.isEmpty()) {
             return;
         }
+        /*
+         * P0-4：大标题（框高 ≥32px）即使分数高于普通低置信阈值，也可能因装饰字体
+         * 读成形近字（「洗涤建议 → 8X 风」）。这里把门槛放宽到 0.92，
+         * 并单独记录命中数；采纳仍要求分数至少提升 minGain。
+         */
         List<RecPlan> candidates = plans.stream()
-                .filter(plan -> !plan.chunked() && plan.score < threshold
+                .filter(plan -> !plan.chunked() && isRetryCandidate(plan, threshold)
                         && plan.crop.rows() >= 8 && plan.text != null && !plan.text.isBlank())
                 .sorted(java.util.Comparator.comparingDouble(plan -> plan.score))
                 .limit(budget)
@@ -643,6 +753,7 @@ public class PpOcrService {
             }
             PPOcrV6Engine.RecognizeResult recognized = engine.recognize(variants);
             int improved = 0;
+            int titleImproved = 0;
             for (int i = 0; i < variants.size(); i++) {
                 RecPlan plan = owners.get(i);
                 String text = recognized.texts()[i];
@@ -650,23 +761,223 @@ public class PpOcrService {
                 if (text == null || text.isBlank() || score <= plan.score + minGain) {
                     continue;
                 }
-                if (properties.isRecRetryPreserveStructure()
+                boolean largeTitle = isLargeTitle(plan);
+                if (!largeTitle && properties.isRecRetryPreserveStructure()
                         && !PpOcrEnhancer.preservesStructure(plan.text, text)) {
                     log.debug("低置信重试丢弃（丢失数字/CJK 结构）：{} → {}", plan.text, text);
                     continue;
                 }
-                log.debug("低置信重试命中：{}（{}）→ {}（{}）", plan.text, plan.score, text, score);
+                /*
+                 * 大标题允许结构变化（「8X 风」是数字+字母+汉字，正确标题是纯汉字）；
+                 * 但要求新结果置信度更高，且至少包含 2 个 CJK/字母数字字符，
+                 * 防止把乱码换成同样不可信的短串。
+                 */
+                if (largeTitle && !meaningfulText(text)) {
+                    continue;
+                }
+                log.debug("{}重试命中：{}（{}）→ {}（{}）",
+                        largeTitle ? "大标题二次识别" : "低置信", plan.text, plan.score, text, score);
                 plan.text = text;
                 plan.score = score;
                 improved++;
+                if (largeTitle) titleImproved++;
             }
-            log.info("低置信重试：候选 {} 行，变体 {} 张，命中 {} 行",
-                    candidates.size(), variants.size(), improved);
+            log.info("低置信重试：候选 {} 行，变体 {} 张，命中 {} 行（大标题 {}）",
+                    candidates.size(), variants.size(), improved, titleImproved);
         } finally {
             for (Mat variant : variants) {
                 variant.release();
             }
         }
+    }
+
+    /** 低置信候选：普通低置信阈值，或大标题放宽到 0.92。 */
+    private boolean isRetryCandidate(RecPlan plan, float threshold) {
+        return plan.score < threshold || (isLargeTitle(plan) && plan.score < 0.92f);
+    }
+
+    /** 是否为需要二次识别的大字标题。 */
+    private boolean isLargeTitle(RecPlan plan) {
+        return boundingRect(plan.box).height >= 32;
+    }
+
+    /** 二次识别结果是否至少有 2 个有效字符（CJK 或拉丁字母/数字）。 */
+    private boolean meaningfulText(String text) {
+        if (text == null) return false;
+        int count = 0;
+        for (char ch : text.toCharArray()) {
+            if ((ch >= 0x4E00 && ch <= 0x9FFF)
+                    || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9')) {
+                count++;
+            }
+        }
+        return count >= 2;
+    }
+
+    /**
+     * 行首裁字补齐（第四批）。
+     *
+     * <p>DB 检测框对「一」这种单横笔、左侧带圆角边框的标签容易从第二个字开始框，
+     * 于是「一键起飞」变成「键起飞」。这里只对短中文行做检查：若框左侧一条窄带里
+     * 存在与字同色的墨迹（说明紧邻处还有笔画），就向左扩一截重新识别；只有当新结果
+     * 恰好是「多一个汉字 + 原文」、且置信度不明显下降时才采纳。默认每图最多补 12 行。</p>
+     *
+     * <p>这样既不动检测阈值（不引入新的误检），也不会把所有行都重识别一遍。</p>
+     */
+    private void completeLeadingGlyphs(BufferedImage image, Mat mat, List<RecPlan> plans) {
+        if (!properties.isLeadingGlyphRepairEnabled() || plans.isEmpty()) {
+            return;
+        }
+        int limit = Math.max(0, properties.getLeadingGlyphRepairMax());
+        if (limit == 0) {
+            return;
+        }
+        List<RecPlan> candidates = new ArrayList<>();
+        List<Rectangle> expandedBoxes = new ArrayList<>();
+        for (RecPlan plan : plans) {
+            String text = plan.text == null ? "" : plan.text.trim();
+            if (text.length() < 2 || text.length() > 6 || !OcrDomainCorrector.isCjkOnly(text)) {
+                continue;
+            }
+            Rectangle box = boundingRect(plan.box);
+            if (box.height < 14 || box.width < 16 || box.x <= 3) {
+                continue;
+            }
+            int pad = Math.max(6, (int) Math.round(box.height * 0.7));
+            Rectangle band = new Rectangle(Math.max(0, box.x - pad), box.y,
+                    Math.min(pad, box.x), box.height);
+            if (band.width < 6 || otherPlanCovers(plans, plan, band)) {
+                continue;
+            }
+            if (!hasInkInBand(image, band)) {
+                continue;
+            }
+            candidates.add(plan);
+            expandedBoxes.add(new Rectangle(Math.max(0, box.x - pad), Math.max(0, box.y - 2),
+                    Math.min(image.getWidth() - Math.max(0, box.x - pad), box.width + pad + 2),
+                    Math.min(image.getHeight() - Math.max(0, box.y - 2), box.height + 4)));
+            if (candidates.size() >= limit) {
+                break;
+            }
+        }
+        if (candidates.isEmpty()) {
+            return;
+        }
+
+        List<Mat> inputs = new ArrayList<>();
+        try {
+            for (Rectangle rect : expandedBoxes) {
+                Mat crop = new Mat(mat, new Rect(rect.x, rect.y,
+                        Math.min(rect.width, mat.cols() - rect.x),
+                        Math.min(rect.height, mat.rows() - rect.y))).clone();
+                List<Mat> parts = enhancer.prepare(crop);
+                crop.release();
+                if (parts.isEmpty()) {
+                    continue;
+                }
+                inputs.add(parts.get(0));
+                for (int k = 1; k < parts.size(); k++) {
+                    parts.get(k).release();
+                }
+            }
+            if (inputs.size() != candidates.size()) {
+                return;
+            }
+            PPOcrV6Engine.RecognizeResult recognized = engine.recognize(inputs);
+            int repaired = 0;
+            for (int i = 0; i < candidates.size(); i++) {
+                RecPlan plan = candidates.get(i);
+                String candidate = recognized.texts()[i];
+                float score = recognized.scores()[i];
+                if (!acceptsLeadingCompletion(plan.text, candidate, plan.score, score)) {
+                    continue;
+                }
+                log.debug("行首补齐：{}（{}）→ {}（{}）", plan.text, plan.score, candidate, score);
+                plan.text = candidate.trim();
+                plan.score = score;
+                plan.box = toQuad(expandedBoxes.get(i));
+                repaired++;
+            }
+            if (repaired > 0) {
+                log.info("行首裁字补齐：候选 {} 行，命中 {} 行", candidates.size(), repaired);
+            } else {
+                log.debug("行首裁字补齐：候选 {} 行，均未通过验收", candidates.size());
+            }
+        } catch (Throwable e) {
+            log.warn("行首补齐失败，保持原结果：{}", e.getMessage());
+        } finally {
+            for (Mat input : inputs) {
+                input.release();
+            }
+        }
+    }
+
+    /**
+     * 候选是否只是「原文前多一个汉字」。额外要求置信度不低于 0.85 且相对首轮下降不超过 0.08，
+     * 防止为了补字把整行换成另一个猜测。
+     */
+    static boolean acceptsLeadingCompletion(String original, String candidate,
+                                            float originalScore, float candidateScore) {
+        if (original == null || candidate == null) {
+            return false;
+        }
+        String base = original.trim();
+        String text = candidate.trim();
+        if (base.isEmpty() || text.length() != base.length() + 1 || !text.endsWith(base)) {
+            return false;
+        }
+        char extra = text.charAt(0);
+        if (extra < 0x4E00 || extra > 0x9FFF) {
+            return false;
+        }
+        return candidateScore >= 0.85f && candidateScore >= originalScore - 0.08f;
+    }
+
+    /** 左侧窄带里是否有「和底色明显不同」的像素；纯渐变/纯色背景不触发。 */
+    private boolean hasInkInBand(BufferedImage image, Rectangle band) {
+        if (image == null || band.width < 3 || band.height < 3) {
+            return false;
+        }
+        List<Integer> values = new ArrayList<>(band.width * Math.min(band.height, 64));
+        int step = Math.max(1, band.height / 48);
+        for (int y = band.y; y < band.y + band.height; y += step) {
+            for (int x = band.x; x < band.x + band.width; x++) {
+                values.add(gray(image.getRGB(x, y)));
+            }
+        }
+        if (values.isEmpty()) {
+            return false;
+        }
+        values.sort(Integer::compareTo);
+        int median = values.get(values.size() / 2);
+        int count = 0;
+        for (int value : values) {
+            if (Math.abs(value - median) >= 40) {
+                count++;
+            }
+        }
+        return count >= Math.max(10, (int) Math.round(values.size() * 0.04));
+    }
+
+    /** 左侧带是否已被另一个检测框占用（同一视觉行的相邻词），是则不补，避免把邻词并进来。 */
+    private boolean otherPlanCovers(List<RecPlan> plans, RecPlan self, Rectangle band) {
+        for (RecPlan other : plans) {
+            if (other == self) {
+                continue;
+            }
+            Rectangle box = boundingRect(other.box);
+            Rectangle inter = box.intersection(band);
+            if (inter.isEmpty()) {
+                continue;
+            }
+            double vertical = (double) inter.height / Math.min(box.height, band.height);
+            double horizontal = (double) inter.width / Math.min(box.width, band.width);
+            if (vertical >= 0.5 && horizontal >= 0.3) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

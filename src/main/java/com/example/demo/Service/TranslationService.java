@@ -30,4 +30,12 @@ public interface TranslationService {
      * @return 译文列表 + 实际使用的引擎标识
      */
     TranslationOutcome translate(List<String> texts, String sourceLang, String targetLang);
+
+    /**
+     * P2-2：引擎显示名，与稳定 code（{@link TranslationOutcome#engine()}）分离。
+     * 默认返回空串，由流水线回退到稳定 code。
+     */
+    default String engineLabel() {
+        return "";
+    }
 }

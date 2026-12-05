@@ -68,4 +68,15 @@ public class LayoutEngine {
     public float paint(Graphics2D g, String text, TextSlot slot, Color fg, Font base) {
         return painter.paint(g, text, slot, fg, base);
     }
+
+    /** P1-3：绘制并返回真实溢出状态，供渲染端生成 render:overflow 告警。 */
+    public TextPainter.PaintResult paintDetailed(Graphics2D g, String text, TextSlot slot,
+                                                 Color fg, Font base) {
+        return painter.paintDetailed(g, text, slot, fg, base);
+    }
+
+    /** P1-2：竖排标签纵向扩展（调用方负责遮挡与背景同色检查）。 */
+    public Rectangle expandVertical(Rectangle bounds) {
+        return planner.expandVerticalBounds(bounds);
+    }
 }

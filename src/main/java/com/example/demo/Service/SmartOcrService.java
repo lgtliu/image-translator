@@ -57,9 +57,17 @@ public class SmartOcrService implements OcrService {
      */
     @Override
     public List<OcrLine> recognize(BufferedImage image, String lang) {
+        return recognize(image, lang, null);
+    }
+
+    @Override
+    public List<OcrLine> recognize(BufferedImage image, String lang, int[] photoSkippedOut) {
+        if (photoSkippedOut != null && photoSkippedOut.length > 0) {
+            photoSkippedOut[0] = 0;
+        }
         if (ppOcr.isAvailable()) {
             try {
-                return ppOcr.recognize(image, lang);
+                return ppOcr.recognize(image, lang, photoSkippedOut);
             } catch (Exception e) {
                 log.warn("本地 PP-OCR 识别失败，尝试下一引擎：{}", e.getMessage());
             }
@@ -85,9 +93,17 @@ public class SmartOcrService implements OcrService {
      */
     @Override
     public OcrDetection detectLanguage(BufferedImage image) {
+        return detectLanguage(image, null);
+    }
+
+    @Override
+    public OcrDetection detectLanguage(BufferedImage image, int[] photoSkippedOut) {
+        if (photoSkippedOut != null && photoSkippedOut.length > 0) {
+            photoSkippedOut[0] = 0;
+        }
         if (ppOcr.isAvailable()) {
             try {
-                return ppOcr.detectLanguage(image);
+                return ppOcr.detectLanguage(image, photoSkippedOut);
             } catch (Exception e) {
                 log.warn("本地 PP-OCR 检测失败，尝试下一引擎：{}", e.getMessage());
             }

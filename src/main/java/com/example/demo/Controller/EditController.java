@@ -112,7 +112,8 @@ public class EditController {
             throw new ApiException("底图解码失败：图片格式无法识别", 422);
         }
 
-        List<EditableBlock> merged = applyPatches(session.blocks(), request.blocks());
+        List<EditableBlock> merged = applyPatches(session.blocks(), request.blocks(),
+                session.width(), session.height());
         EditRenderService.Result result =
                 editRenderService.render(baseImage, merged, session.targetLang());
 
@@ -131,12 +132,16 @@ public class EditController {
 
     /**
      * 合并补丁：按块 id 匹配，未匹配的补丁忽略（会话可能已过期重建）。
+     * 改词、改字号、改位置（拖拽）都在同一个补丁里；坐标越界时钳制回图内。
      *
      * @param blocks  当前块
      * @param patches 用户提交的补丁
+     * @param imgW    图片宽度（坐标钳制用）
+     * @param imgH    图片高度
      * @return 修改后的块（顺序与当前块一致）
      */
-    private List<EditableBlock> applyPatches(List<EditableBlock> blocks, List<EditBlockPatch> patches) {
+    private List<EditableBlock> applyPatches(List<EditableBlock> blocks, List<EditBlockPatch> patches,
+                                             int imgW, int imgH) {
         Map<String, EditBlockPatch> byId = new HashMap<>();
         for (EditBlockPatch patch : patches) {
             if (patch != null && patch.id() != null) {
@@ -147,7 +152,10 @@ public class EditController {
         for (EditableBlock block : blocks) {
             EditBlockPatch patch = byId.get(block.id());
             merged.add(patch == null ? block
-                    : block.patch(patch.text(), patch.fontSize(), patch.visible()));
+                    : block.patch(patch.text(), patch.fontSize(), patch.visible(),
+                                  patch.x(), patch.y(), patch.width(), patch.height(),
+                                  patch.colorRgb(), patch.align(), patch.rotation())
+                           .clampedTo(imgW, imgH));
         }
         return merged;
     }

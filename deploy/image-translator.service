@@ -1,0 +1,46 @@
+[Unit]
+Description=image-translator (Spring Boot 图片翻译服务, Java 27)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/www/wwwroot/image-translator
+Environment=JAVA_HOME=/www/server/java27/jre
+Environment=LANG=C.UTF-8
+Environment=TZ=Asia/Shanghai
+
+# 低内存基线：堆固定 256MB、SerialGC（小堆开销最低）、限制直接内存与 Metaspace。
+# 2026-11-28 启用 LaMa 时把堆从 384m 降到 256m，给 197MB 的 ONNX 模型腾物理内存；
+# 不要改回 pom 里的 -Xms2g/-Xmx3g：本机只有 896MB 物理内存，会直接把整机拖进 swap。
+ExecStart=/www/server/java27/jre/bin/java \
+  -Xms256m -Xmx448m \
+  -XX:MaxMetaspaceSize=160m \
+  -XX:MaxDirectMemorySize=192m \
+  -XX:+UseSerialGC \
+  -XX:+HeapDumpOnOutOfMemoryError \
+  -XX:HeapDumpPath=/www/wwwroot/image-translator/logs \
+  -Djava.awt.headless=true \
+  -Dfile.encoding=UTF-8 \
+  -Duser.timezone=Asia/Shanghai \
+  -jar /www/wwwroot/image-translator/app/app.jar \
+  --spring.config.additional-location=file:/www/wwwroot/image-translator/config/
+
+# cgroup 兜底：本服务最多吃 820MB 物理内存 + 2.5GB swap。
+# 上限从 700M 放宽到 820M 是为了给 LaMa 推理留空间；仍低于整机 896MB，
+# 超限只杀自己，不会连带 nginx/面板/MySQL（同机已无其他业务进程）。
+MemoryHigh=720M
+MemoryMax=860M
+MemorySwapMax=3000M
+
+Restart=always
+RestartSec=5
+SuccessExitStatus=143
+LimitNOFILE=65535
+
+StandardOutput=append:/www/wwwroot/image-translator/logs/stdout.log
+StandardError=append:/www/wwwroot/image-translator/logs/stdout.log
+
+[Install]
+WantedBy=multi-user.target

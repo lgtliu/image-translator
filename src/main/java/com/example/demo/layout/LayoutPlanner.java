@@ -26,21 +26,45 @@ public class LayoutPlanner {
 
     /** 是否按原图对齐方式锚定译文（第三批）。 */
     private final boolean alignmentEnabled;
+    /** P1-2：竖排标签自动旋转配置。 */
+    private final boolean verticalRotationEnabled;
+    private final double verticalRotationMinRatio;
+    private final int verticalRotationMinChars;
+    private final int verticalRotationMaxChars;
+    private final double verticalExpandRatio;
+    private final float verticalMinFont;
 
     public LayoutPlanner(double maxFontRatio, float minFontSize) {
         this(maxFontRatio, minFontSize, true);
     }
 
     public LayoutPlanner(double maxFontRatio, float minFontSize, boolean alignmentEnabled) {
+        this(maxFontRatio, minFontSize, alignmentEnabled, true, 2.2, 2, 12, 1.3, 9f);
+    }
+
+    /** P1-2 完整构造器（供 Spring 与需要自定义竖排行为的测试使用）。 */
+    public LayoutPlanner(double maxFontRatio, float minFontSize, boolean alignmentEnabled,
+                         boolean verticalRotationEnabled, double verticalRotationMinRatio,
+                         int verticalRotationMinChars, int verticalRotationMaxChars,
+                         double verticalExpandRatio, float verticalMinFont) {
         this.maxFontRatio = maxFontRatio;
         this.minFontSize = minFontSize;
         this.alignmentEnabled = alignmentEnabled;
+        this.verticalRotationEnabled = verticalRotationEnabled;
+        this.verticalRotationMinRatio = verticalRotationMinRatio;
+        this.verticalRotationMinChars = verticalRotationMinChars;
+        this.verticalRotationMaxChars = verticalRotationMaxChars;
+        this.verticalExpandRatio = verticalExpandRatio;
+        this.verticalMinFont = verticalMinFont;
     }
 
-    /** Spring 构造：字号与对齐开关全部来自配置。 */
+    /** Spring 构造：字号、对齐与竖排行为全部来自配置。 */
     @org.springframework.beans.factory.annotation.Autowired
     public LayoutPlanner(com.example.demo.config.LayoutProperties properties) {
-        this(properties.getMaxFontRatio(), properties.getMinFontSize(), properties.isAlignmentEnabled());
+        this(properties.getMaxFontRatio(), properties.getMinFontSize(), properties.isAlignmentEnabled(),
+                properties.isVerticalRotationEnabled(), properties.getVerticalRotationMinRatio(),
+                properties.getVerticalRotationMinChars(), properties.getVerticalRotationMaxChars(),
+                properties.getVerticalExpandRatio(), properties.getVerticalMinFont());
     }
 
     /** 默认参数（方案表6 默认值），供测试与非 Spring 场景使用。 */
@@ -66,12 +90,50 @@ public class LayoutPlanner {
     /** 为单行生成槽位（S6 plan）。 */
     public TextSlot planSlot(OcrRow row, OcrBlock block, Rectangle imageBounds) {
         Rectangle bounds = row.bounds().intersection(imageBounds);
-        float cap = (float) Math.min(bounds.height * 1.05,
+        boolean vertical = eligibleVertical(row, block, bounds);
+        /*
+         * 竖排标签旋转后可用宽度 = 原框高度，可用高度 = 原框宽度，
+         * 字号上限必须按短边（原框宽）算，否则 FRONT 会被压到 8px 以下。
+         */
+        float heightForCap = vertical ? bounds.width : bounds.height;
+        float cap = (float) Math.min(heightForCap * 1.05,
                 block.maxGlyphHeight() * maxFontRatio);
         float min = block.role() == BlockRole.LABEL ? LABEL_MIN_FONT : minFontSize;
-        int maxLines = Math.max(1, (int) Math.floor(block.bounds().height / (min * 1.25f)));
+        if (vertical) {
+            min = Math.max(min, verticalMinFont);
+        }
+        int maxLines = vertical ? 1
+                : Math.max(1, (int) Math.floor(block.bounds().height / (min * 1.25f)));
+        LineStructure.Alignment alignment = alignmentEnabled
+                ? alignmentOf(row.bounds(), block.bounds())
+                : LineStructure.Alignment.LEFT;
         return new TextSlot(bounds, Math.max(cap, min), min, maxLines,
-                alignmentEnabled ? alignmentOf(row.bounds(), block.bounds()) : LineStructure.Alignment.LEFT);
+                alignment, vertical ? -90f : 0f);
+    }
+
+    /** P1-2：窄高短行才自动竖排；正文/长句不旋转。 */
+    private boolean eligibleVertical(OcrRow row, OcrBlock block, Rectangle bounds) {
+        if (!verticalRotationEnabled || row == null || block == null || bounds == null
+                || block.rows().size() != 1 || bounds.width < 8 || bounds.height < 24) {
+            return false;
+        }
+        String text = row.text();
+        if (text == null) {
+            return false;
+        }
+        int chars = text.replaceAll("\\s+", "").length();
+        return chars >= verticalRotationMinChars && chars <= verticalRotationMaxChars
+                && bounds.height >= bounds.width * verticalRotationMinRatio;
+    }
+
+    /** P1-2：竖排槽位是否允许纵向扩展（比例来自配置，调用方检查遮挡）。 */
+    public Rectangle expandVerticalBounds(Rectangle bounds) {
+        if (bounds == null || verticalExpandRatio <= 1) {
+            return bounds;
+        }
+        int extra = (int) Math.round(bounds.height * (verticalExpandRatio - 1));
+        return new Rectangle(bounds.x, bounds.y - extra, bounds.width,
+                bounds.height + extra * 2);
     }
 
     /**

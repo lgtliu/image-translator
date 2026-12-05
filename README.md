@@ -17,7 +17,7 @@ Spring Boot 图片文字翻译系统：**OCR 识别 → 机器翻译 → 无损�
 1. **入口归一化**：按长边、像素上限降采样，超限直接 413
 2. **文字识别**：PP-OCRv6 检测 + 识别，低置信行做 2× 放大 / 直方图均衡 / Otsu 二值化重试，小字区域自适应切块
 3. **版面分析**：视觉行合并 → 语义单元 → 块—行—槽位，识别段落、无边框表格、右对齐/居中锚点
-4. **文字擦除**：笔画级 mask（极值判据 + 膨胀，照片纹理不参与重绘），按框特征选路：
+4. **文字擦除**：默认所有图片都走 LaMa（不再按背景复杂度跳过），笔画级 mask（极值判据 + 膨胀，照片纹理不参与重绘），再按框特征选最优填充：
    - 纯色块 / 胶囊 / 徽章 → 主色簇平面填充
    - 光滑环带背景 → 环带颜色调和
    - 复杂纹理 → LaMa 原生分辨率滑窗修复
@@ -36,15 +36,15 @@ Spring Boot 图片文字翻译系统：**OCR 识别 → 机器翻译 → 无损�
 | GET | `/api/translate/{id}/image` | 取结果图 PNG |
 | GET | `/api/edits/{editId}` | 取可编辑会话（底图地址 + 文本块） |
 | GET | `/api/edits/{editId}/base` | 取擦除后的底图 |
-| POST | `/api/edits/{editId}/render` | 提交块补丁（改词 / 改字号 / 隐藏）并重绘，返回新图 |
+| POST | `/api/edits/{editId}/render` | 提交块补丁（改词 / 改字号 / 拖拽移动 / 隐藏）并重绘，返回新图 |
 
 `POST /api/edits/{editId}/render` 请求体：
 
 ```json
-{ "blocks": [ { "id": "b0", "text": "改过的标题", "fontSize": 100, "visible": true } ] }
+{ "blocks": [ { "id": "b0", "text": "改过的标题", "fontSize": 100, "x": 210, "y": 64 } ] }
 ```
 
-三个字段都可选：只传 `text` 就是改词，只传 `fontSize` 就是调字号，都不传按原样重绘。重绘从底图开始，改回原译文等于撤销。
+七个字段都可选：只传 `text` 就是改词，只传 `fontSize` 就是调字号，只传 `x`/`y` 就是拖拽移动（原图像素坐标，越界自动钳制回图内），只传 `colorRgb`/`align` 就是改颜色/对齐，都不传按原样重绘。重绘从底图开始，改回原译文等于撤销。前端编辑面板在结果图上直接点击文字选中、拖动移动，位移按显示比例换算回原图坐标。
 
 ## 快速开始
 
@@ -82,6 +82,9 @@ java -cp "target/classes;$(cat cp.txt)" com.example.demo.tools.RefineBatchCli \
 
 PP-OCRv6 的 tiny 档模型已随仓库提供，开箱可用；如需更高精度可替换为 small/medium 并调整 `image-translation.ppocr.*-model-path`。
 
+如果打算自己微调识别模型，还需要额外准备（均已 gitignore，不入仓库）：`third_party/PaddleOCR`（gitee 克隆的训练框架）、`.venv-ocr`（Python 3.10 + paddlepaddle + paddle2onnx）。步骤见 `docs/OCR模型微调-rec训练说明.md`。
+
+
 ## 目录结构
 
 ```
@@ -93,12 +96,13 @@ src/main/java/com/example/demo/
 ├── layout/       版面分析、槽位排版、文字绘制
 ├── service/      识别 / 擦除 / 翻译 / 回填主链路与各引擎实现
 ├── translate/    译文前处理、术语校验、后处理
-└── tools/        RefineBatchCli 离线批量擦除
+└── tools/        RefineBatchCli / BatchEraseCli 离线批量擦除、RecDatasetCli 造 OCR 训练集
 src/main/resources/
 ├── application.properties   全部参数（含调参注释）
 ├── models/ppocr-v6/         PP-OCR 模型
-└── static/                  前端页面
+└── static/                  前端页面（单文件 index.html，工作台 UI 移植自 aishiping home.html）
 docs/              算法说明与精度优化记录
+scripts/           rec 微调流水线（train-rec.ps1 编排、rec_pipeline.py 建集与评估）
 ```
 
 ## 文档
@@ -106,6 +110,7 @@ docs/              算法说明与精度优化记录
 - `docs/图片文字无损擦除-算法说明.md` —— 擦除策略分路、`fogBalance` 设计、被否决方案与边界
 - `docs/译文可编辑-实现说明.md` —— 底图与文本块的数据流、重绘规则、接口与会话约束
 - `docs/文字识别精度与排版优化.md`、`docs/文字识别精度与排版优化-第三批.md` —— 识别批次与版面改造记录
+- `docs/OCR模型微调-rec训练说明.md` —— PP-OCRv6_small_rec 微调全链路：造数据集、训练配置与耗时、导 ONNX、字典对齐、实测对比与回滚
 
 ## 许可
 

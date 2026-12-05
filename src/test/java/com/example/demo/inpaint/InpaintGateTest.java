@@ -147,6 +147,58 @@ class InpaintGateTest {
         assertTrue(report.hasNeedsReview());
     }
 
+    @Test
+    @DisplayName("残存笔画口径：完全擦除为 0，原样保留接近 1")
+    void inkResidualBounds() {
+        BufferedImage before = inkImage(Color.WHITE);
+        BufferedImage clean = inkImage(new Color(120, 140, 160));
+        assertEquals(0.0, InpaintGate.inkResidualRatio(before, clean, BOX), 0.15,
+                "擦除干净时不应检测到残存笔画");
+        assertEquals(1.0, InpaintGate.inkResidualRatio(before, before, BOX), 0.15,
+                "原样保留时必须判定为笔画还在");
+    }
+
+    /** 两段白色笔画：左段可被擦掉，右段模拟掩膜漏掉。 */
+    private static BufferedImage twoBars(Color left, Color right) {
+        BufferedImage image = new BufferedImage(200, 100, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = image.createGraphics();
+        try {
+            g.setColor(new Color(120, 140, 160));
+            g.fillRect(0, 0, 200, 100);
+            g.setColor(left);
+            g.fillRect(62, 35, 24, 25);
+            g.setColor(right);
+            g.fillRect(114, 35, 24, 25);
+        } finally {
+            g.dispose();
+        }
+        return image;
+    }
+
+    @Test
+    @DisplayName("掩膜漏掉半行：残留率低但残存笔画高，门禁应扩大 mask 重擦")
+    void missedStrokeTriggersRetry() {
+        Color bg = new Color(120, 140, 160);
+        BufferedImage source = twoBars(Color.WHITE, Color.WHITE);
+        BufferedImage partial = twoBars(bg, Color.WHITE);   // 只擦了左段
+        BufferedImage clean = twoBars(bg, bg);
+        LamaProperties props = new LamaProperties();
+        props.setGate(true);
+        props.setMaxRetry(1);
+        props.setResidualThreshold(0.35);
+        props.setInkResidualThreshold(0.25);
+        InpaintGate gate = new InpaintGate(
+                (src, boxes, extra) -> extra == 0 ? partial : clean,
+                new InpaintQualityAuditor(), props);
+
+        InpaintReport report = gate.erase(source, List.of(BOX));
+        assertEquals(1, report.retryCount(), "残存笔画应触发二次修复");
+        assertFalse(report.hasNeedsReview(), "重擦干净后不应留下 needsReview：" + report.warnings());
+        // 右段必须被擦成底色（而不是保留白色笔画）
+        int rgb = report.image().getRGB(126, 47) & 0xFFFFFF;
+        assertEquals(bg.getRGB() & 0xFFFFFF, rgb, "漏掉的右半段没有被擦除");
+    }
+
     /** 构造强纹理照片背景（灰度跨度大），模拟真实营销图中的人物/图案。 */
     private static BufferedImage texturedBackground(int w, int h) {
         BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);

@@ -14,18 +14,19 @@ import java.util.Map;
  *
  * @param image            翻译后的图片，格式为 {@code data:image/png;base64,<...>}
  * @param lines            逐行翻译明细，包含原文、译文与原图坐标
- * @param engine           实际使用的翻译引擎标识
+ * @param engine           实际使用的翻译引擎稳定 code
  * @param sourceLang       本次实际采用的源语言代码；当请求为 auto 时这里是自动检测出的结果
  * @param targetLang       本次翻译采用的目标语言代码（如 zh-CN）
- * @param message          面向用户的提示信息：正常完成时是「翻译完成」，
- *                         降级或未识别到文字时给出对应说明
- * @param detectedLanguage 自动检测模式下的可读语言名称（如「English（英文）」）；
- *                         非自动模式为 null，前端据此显示检测提示
- * @param warnings         告警列表（方案表5）：擦除复核、译文回检等可复核项的中文说明
- * @param needsReview      是否存在需人工复核的结果（如某块擦除失败保留了原文）
- * @param timings          各阶段耗时统计（毫秒），键为阶段名（DECODE/LAYOUT/...）
- * @param edit             可编辑会话：底图地址 + 带坐标的文本块，用于改词、改字号后重新导出；
- *                         未产出文本块时为 null
+ * @param message          面向用户的提示信息
+ * @param detectedLanguage 自动检测模式下的可读语言名称
+ * @param warnings         告警列表
+ * @param needsReview      是否存在需人工复核的结果
+ * @param timings          各阶段耗时统计（毫秒），键为阶段名
+ * @param edit             可编辑会话；未产出文本块时为 null
+ * @param damage           成图损伤检测报告
+ * @param stats            P2-2 统计：lines/translated/noop/photoSkipped/erased/skipped/noText
+ * @param status           P2-2 状态：ok/no_text/partial
+ * @param engineLabel      P2-2 引擎显示名，与稳定 code 分离
  */
 public record TranslateResponse(
         String image,
@@ -38,21 +39,42 @@ public record TranslateResponse(
         List<String> warnings,
         boolean needsReview,
         Map<String, Long> timings,
-        EditInfo edit) {
+        EditInfo edit,
+        DamageReport damage,
+        Map<String, Integer> stats,
+        String status,
+        String engineLabel) {
 
-    /** 紧凑构造器：null 值兜底为空集合，避免前端读到 null。 */
+    /** 紧凑构造器：null 值兜底，避免前端读到 null。 */
     public TranslateResponse {
         warnings = warnings == null ? List.of() : List.copyOf(warnings);
         timings = timings == null ? Map.of() : Map.copyOf(timings);
+        damage = damage == null ? DamageReport.none(0) : damage;
+        stats = stats == null ? Map.of() : Map.copyOf(stats);
+        if (status == null || status.isBlank()) {
+            status = "ok";
+        }
+        if (engineLabel == null || engineLabel.isBlank()) {
+            engineLabel = engine == null ? "" : engine;
+        }
+    }
+
+    /** 兼容旧 13 参调用的构造器。 */
+    public TranslateResponse(String image, List<TranslatedLine> lines, String engine,
+                             String sourceLang, String targetLang, String message,
+                             String detectedLanguage, List<String> warnings, boolean needsReview,
+                             Map<String, Long> timings, EditInfo edit, DamageReport damage) {
+        this(image, lines, engine, sourceLang, targetLang, message, detectedLanguage, warnings,
+                needsReview, timings, edit, damage, Map.of(), "ok", engine);
     }
 
     /**
-     * 兼容旧调用的构造器：不带告警与耗时信息（视为无告警）。
+     * 兼容旧调用的构造器：不带告警、耗时与损伤信息（视为无告警、无损伤）。
      */
     public TranslateResponse(String image, List<TranslatedLine> lines, String engine,
                              String sourceLang, String targetLang,
                              String message, String detectedLanguage) {
         this(image, lines, engine, sourceLang, targetLang, message, detectedLanguage,
-                List.of(), false, Map.of(), null);
+                List.of(), false, Map.of(), null, DamageReport.none(0));
     }
 }

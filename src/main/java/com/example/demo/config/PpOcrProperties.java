@@ -76,6 +76,13 @@ public class PpOcrProperties {
     /** 幻觉过滤第二道：框内平均梯度能量低于该值视为「没有真实笔画」，直接丢弃。0 表示关闭。 */
     private double minBoxGradient = 6.0;
 
+    /**
+     * 商品照片内印刷文字保护（第六批）：照片区域内的 OCR 行跳过擦除与回写。
+     * 防止包装盒照片上的「轰20/SEMBO/森宝积木」等印刷字被误当页面文字擦除，
+     * 把商品图毁成平涂块（详情-10/20/21 实测）。判据见 PhotoRegionFilter。
+     */
+    private boolean photoPrintProtectEnabled = true;
+
     // ================= 识别精度增强（第二批：裁剪 → 识别 → 复核） =================
 
     /**
@@ -101,6 +108,24 @@ public class PpOcrProperties {
 
     /** 重试结果不得丢失原文中的数字/CJK 字符，避免编号、证书姓名被"更自信"的猜测替换。 */
     private boolean recRetryPreserveStructure = true;
+
+    // ============ 识别补全与品类纠错（第四批：详情图小字/贴边字） ============
+
+    /**
+     * 左缘裁字补齐：检测框把行首笔画切掉时（如「一键起飞」只框到「键起飞」），
+     * 若左侧邻带确有同色墨迹，向左扩一截重新识别，只有「首字 + 原文」且置信度不明显下降才采纳。
+     * false 可完全关闭该路径。
+     */
+    private boolean leadingGlyphRepairEnabled = true;
+
+    /** 每张图最多补全的行数，控制最坏情况下的额外推理。 */
+    private int leadingGlyphRepairMax = 12;
+
+    /** 品类词表纠错开关：只处理低置信的 3~6 字纯中文短行，同长度、唯一命中且形近时替换。 */
+    private boolean domainCorrectionEnabled = true;
+
+    /** 品类词表路径：文件路径优先，找不到再按 classpath 资源读取。 */
+    private String domainTermPath = "ocr-domain-terms.txt";
 
     // ================= 大图分块检测（可选，第三批） =================
 
@@ -261,6 +286,14 @@ public class PpOcrProperties {
         this.minBoxGradient = minBoxGradient;
     }
 
+    public boolean isPhotoPrintProtectEnabled() {
+        return photoPrintProtectEnabled;
+    }
+
+    public void setPhotoPrintProtectEnabled(boolean photoPrintProtectEnabled) {
+        this.photoPrintProtectEnabled = photoPrintProtectEnabled;
+    }
+
     public boolean isRecEnhanceEnabled() {
         return recEnhanceEnabled;
     }
@@ -371,5 +404,37 @@ public class PpOcrProperties {
 
     public void setDetTileOverlap(float detTileOverlap) {
         this.detTileOverlap = detTileOverlap;
+    }
+
+    public boolean isLeadingGlyphRepairEnabled() {
+        return leadingGlyphRepairEnabled;
+    }
+
+    public void setLeadingGlyphRepairEnabled(boolean leadingGlyphRepairEnabled) {
+        this.leadingGlyphRepairEnabled = leadingGlyphRepairEnabled;
+    }
+
+    public int getLeadingGlyphRepairMax() {
+        return leadingGlyphRepairMax;
+    }
+
+    public void setLeadingGlyphRepairMax(int leadingGlyphRepairMax) {
+        this.leadingGlyphRepairMax = leadingGlyphRepairMax;
+    }
+
+    public boolean isDomainCorrectionEnabled() {
+        return domainCorrectionEnabled;
+    }
+
+    public void setDomainCorrectionEnabled(boolean domainCorrectionEnabled) {
+        this.domainCorrectionEnabled = domainCorrectionEnabled;
+    }
+
+    public String getDomainTermPath() {
+        return domainTermPath;
+    }
+
+    public void setDomainTermPath(String domainTermPath) {
+        this.domainTermPath = domainTermPath;
     }
 }

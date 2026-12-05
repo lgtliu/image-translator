@@ -83,8 +83,13 @@ public class EditRenderService {
                     updated.add(block);
                     continue;
                 }
-                // 用户可能把框拖出画面（未来支持拖动时）：绘制前裁到图内，避免负坐标异常
-                Rectangle box = block.bounds().intersection(imageBounds);
+                // 旋转块绕自身中心转动画布：框已由控制器钳制在图内，不再做轴对齐裁剪，
+                // 否则 intersection 会把旋转后的可视范围错误地缩小
+                float rot = block.rotation();
+                boolean rotated = Math.abs(rot) > 0.05f;
+                Rectangle box = rotated
+                        ? block.bounds()
+                        : block.bounds().intersection(imageBounds);
                 if (box.width < 4 || box.height < 4) {
                     updated.add(block);
                     continue;
@@ -92,9 +97,22 @@ public class EditRenderService {
                 float cap = Math.max(1f, block.fontSize());
                 float min = Math.min(Math.max(1f, block.minFont()), cap);
                 TextSlot slot = new TextSlot(box, cap, min, Math.max(1, block.maxLines()),
-                        alignmentOf(block.align()));
-                float actual = layoutEngine.paint(g, block.text(), slot,
-                        new Color(block.colorRgb() & 0xFFFFFF), baseFont);
+                        alignmentOf(block.align()), rot);
+                if (rotated) {
+                    // P1-2：与首轮渲染一致，旋转后用宽高互换的本地框绘制，
+                    // 否则竖排标签可用宽度仍是原框窄边，FRONT/DETAIL 会被压到极小。
+                    slot = slot.withBounds(slot.paintBounds());
+                    g.rotate(Math.toRadians(rot), box.getCenterX(), box.getCenterY());
+                }
+                float actual;
+                try {
+                    actual = layoutEngine.paint(g, block.text(), slot,
+                            new Color(block.colorRgb() & 0xFFFFFF), baseFont);
+                } finally {
+                    if (rotated) {
+                        g.rotate(-Math.toRadians(rot), box.getCenterX(), box.getCenterY());
+                    }
+                }
                 updated.add(block.withRenderedFontSize(actual));
             }
         } finally {

@@ -68,6 +68,12 @@ public class AppProperties {
      */
     private int translateMaxQueued = 4;
 
+    /** P1-4：RENDER 阶段单图时间预算（毫秒），超过后只告警不中断。 */
+    private int renderBudgetMs = 20000;
+
+    /** P1-4：渲染阶段最大并发，与翻译并发解耦。 */
+    private int renderMaxConcurrent = 2;
+
     /**
      * 是否保留 Tess4J 离线兜底引擎（P2-4）。
      * PP-OCR 可用时建议关闭：Tess4J 每次调用都要创建/持有 Tesseract 原生实例，
@@ -129,6 +135,22 @@ public class AppProperties {
 
     public void setTranslateMaxQueued(int translateMaxQueued) {
         this.translateMaxQueued = translateMaxQueued;
+    }
+
+    public int getRenderBudgetMs() {
+        return renderBudgetMs;
+    }
+
+    public void setRenderBudgetMs(int renderBudgetMs) {
+        this.renderBudgetMs = renderBudgetMs;
+    }
+
+    public int getRenderMaxConcurrent() {
+        return renderMaxConcurrent;
+    }
+
+    public void setRenderMaxConcurrent(int renderMaxConcurrent) {
+        this.renderMaxConcurrent = renderMaxConcurrent;
     }
 
     public boolean isTessEnabled() {

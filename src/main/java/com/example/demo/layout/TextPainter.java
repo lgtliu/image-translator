@@ -25,6 +25,15 @@ import java.util.List;
 @Component
 public class TextPainter {
 
+    /**
+     * 绘制结果：P1-3 用 {@code overflow} 区分「估算可能超长」与「渲染端真实截断」。
+     *
+     * @param fontSize 实际字号
+     * @param overflow 是否在最小字号下仍放不下并触发省略号/首行截断
+     */
+    public record PaintResult(float fontSize, boolean overflow) {
+    }
+
     /** 缺字形时的备用字体链（方案 3.3：Microsoft YaHei → SimHei → Arial Unicode MS → Noto Sans CJK SC）。 */
     private static final String[] FALLBACK_FONTS = {
             "Microsoft YaHei", "SimHei", "Arial Unicode MS", "Noto Sans CJK SC"
@@ -52,9 +61,18 @@ public class TextPainter {
      * @return 实际使用的字号（供回归断言字号/原行高）
      */
     public float paint(Graphics2D g, String text, TextSlot slot, Color fg, Font base) {
+        return paintDetailed(g, text, slot, fg, base).fontSize();
+    }
+
+    /**
+     * 与 {@link #paint} 同一套绘制逻辑，额外返回真实是否发生省略号/首行截断。
+     *
+     * <p>P1-3：告警只在真正截断时发出，避免估算式 too-long 泛滥。</p>
+     */
+    public PaintResult paintDetailed(Graphics2D g, String text, TextSlot slot, Color fg, Font base) {
         String safe = sanitize(text, base);
         if (safe.isBlank()) {
-            return 0;
+            return new PaintResult(0f, false);
         }
         float lo = slot.minFont();
         float hi = slot.capFont();
@@ -74,8 +92,10 @@ public class TextPainter {
                 hi = mid;
             }
         }
+        boolean overflow = false;
         if (best == null) {
             // 下限仍放不下：省略号收尾，不水平压缩
+            overflow = true;
             best = pickDisplayable(base, safe, slot.minFont());
             FontMetrics fm = g.getFontMetrics(best);
             bestLines = ellipsis
@@ -106,7 +126,7 @@ public class TextPainter {
         } finally {
             g.setClip(oldClip);
         }
-        return best.getSize2D();
+        return new PaintResult(best.getSize2D(), overflow);
     }
 
     /**

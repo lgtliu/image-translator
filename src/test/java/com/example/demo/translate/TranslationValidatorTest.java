@@ -21,7 +21,7 @@ class TranslationValidatorTest {
     }
 
     @Test
-    @DisplayName("S10 四项校验：空译文、未翻译、超长、术语未命中分别告警")
+    @DisplayName("S10 校验：空译文、未翻译、术语未命中告警；估算超长不再告警")
     void validateWarnings() {
         List<TranslationUnit> units = List.of(
                 unit("u0", "White Elephant", 10, 2),
@@ -31,14 +31,31 @@ class TranslationValidatorTest {
         List<String> out = List.of(
                 "",                    // u0: empty
                 "KEEP OPENING",        // u1: untranslated（目标中文但全是拉丁）
-                "这是一个非常非常长超出预算的译文，绝对放不下",  // u2: too-long
+                "这是一个非常非常长超出预算的译文，绝对放不下",  // u2: P1-3 起估算超长不告警
                 "只笑一次");            // u3: glossary（One Laugh 命中，应含「只笑一次」——已含，通过）
 
         List<String> warnings = validator.validate(units, out, "zh-CN");
         assertTrue(warnings.contains("u0:empty"), warnings.toString());
         assertTrue(warnings.contains("u1:untranslated"), warnings.toString());
-        assertTrue(warnings.contains("u2:too-long"), warnings.toString());
+        assertFalse(warnings.contains("u2:too-long"), "估算超长不应进入 warnings：" + warnings);
         assertFalse(warnings.contains("u3:glossary"), "包含建议译文不应告警：" + warnings);
+    }
+
+    @Test
+    @DisplayName("中译英未翻译检测：模型原样吐回中文段落必须告警（2026-11-28）")
+    void untranslatedChineseToEnglishWarns() {
+        List<TranslationUnit> units = List.of(
+                unit("u0", "轰-20，是我国在研发中的新型远程战略轰炸机", 40, 2),
+                unit("u1", "双尾蝎无人机具备强大的武器系统和作战能力", 60, 4),
+                unit("u2", "Build MINI Base Preparation Scene", 40, 2));
+        List<String> out = List.of(
+                "轰-20，是我国在研发中的新型远程战略轰炸机",  // 原样吐回中文 -> untranslated
+                "The TB-020 UAV has powerful weapon systems",  // 正常英文 -> 通过
+                "Build MINI Base Preparation Scene");          // 原文已是英文 -> 不告警
+        List<String> warnings = validator.validate(units, out, "en");
+        assertTrue(warnings.contains("u0:untranslated"), warnings.toString());
+        assertFalse(warnings.contains("u1:untranslated"), warnings.toString());
+        assertFalse(warnings.contains("u2:untranslated"), warnings.toString());
     }
 
     @Test

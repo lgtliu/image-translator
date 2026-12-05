@@ -212,7 +212,7 @@ class FirstBatchRegressionTest {
                 new com.example.demo.inpaint.InpaintGate(lama, refinedEraser, refineProps, auditor, lamaProps);
         return new ImageRenderService(lama, auditor, gate, lamaProps,
                 createLayoutEngine(), new com.example.demo.config.LayoutProperties(),
-                refinedEraser, refineProps);
+                refinedEraser, refineProps, new ImageDamageDetector());
     }
 
     /** 构造版面引擎（layout.v2 默认关闭，保持旧行为）。 */

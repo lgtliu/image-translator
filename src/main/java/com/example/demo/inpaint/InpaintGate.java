@@ -19,9 +19,10 @@ import java.util.List;
  * <p>核心原则：<b>先验收、再择优、保证出译文</b>。流程为：</p>
  * <ol>
  *   <li>第一遍 LaMa 修复全部擦除框（精准笔画 mask，背景纹理不参与重绘）；</li>
- *   <li>逐块计算「笔画残留率」（S5），超过阈值的块列为待优化；</li>
- *   <li>待优化块加大 mask 半径再修一次（只重跑这些块）；</li>
- *   <li><b>逐块择优</b>：取第一遍与二次中残留率更低的那一遍；</li>
+ *   <li>逐块计算两项指标：<b>笔画残留率</b>（S5，只评价被改动的像素）与
+ *       <b>残存笔画比例</b>（直接比较原图/擦除结果，连掩膜漏掉、整块没擦的文字也能识别）；</li>
+ *   <li>任一指标超阈值的块列为待优化，逐轮加大 mask 半径并外扩擦除框重擦（{@code max-retry} 轮）；</li>
+ *   <li><b>逐块择优</b>：每轮只把变干净的块贴回结果图；</li>
  *   <li>终判仍超阈值：接受择优结果、给出 needsReview 告警，<b>但不再回贴原图、
  *       不跳过译文绘制</b>——译文会覆盖在残留笔画之上，用户能看到翻译结果。</li>
  * </ol>
@@ -35,8 +36,18 @@ public class InpaintGate {
 
     private static final Logger log = LoggerFactory.getLogger(InpaintGate.class);
 
-    /** 二次修复时 mask 额外膨胀的像素数（方案 3.2：半径加 1）。 */
-    private static final int RETRY_EXTRA_DILATION = 1;
+    /** 二次修复时每轮把擦除框外扩的像素数（用于吃掉框外辉光/投影）。 */
+    private static final int RETRY_BOX_EXPAND = 2;
+
+    /** 判定原图「有笔画」的灰度对比度阈值。 */
+    private static final int INK_CONTRAST = 40;
+
+    /** 判定原图「笔画边缘」的局部梯度阈值：纹理渐变远低于它。 */
+    private static final int INK_EDGE = 30;
+
+    /** 擦除后仍判为「笔画还在」的对比度 / 梯度阈值（比原图判据宽松）。 */
+    private static final int INK_RESIDUAL_CONTRAST = 22;
+    private static final int INK_RESIDUAL_EDGE = 18;
 
     private final InpaintQualityAuditor auditor;
     private final LamaProperties properties;
@@ -49,6 +60,10 @@ public class InpaintGate {
 
     private final Engine engine;
 
+    /** refine 路径开关与引用：用于导出擦除器实际重绘掩膜，供损伤检测区分计划内改动与越界。 */
+    private final boolean refinePath;
+    private final RefinedEraser refineEraser;
+
     /** 生产构造器：绑定真实擦除引擎（多构造器场景需显式标注，否则 Spring 无法选择）。
      *
      * <p>细化引擎开启时走 {@link RefinedEraser}（原生分辨率窗口 + 三路策略 + 色调调和），
@@ -59,16 +74,27 @@ public class InpaintGate {
                        com.example.demo.config.RefineProperties refineProperties,
                        InpaintQualityAuditor auditor,
                        LamaProperties properties) {
+        // 两条分支都必须消费 extraDilation：refine v9 走三参重载把额外膨胀计入
+        // maskGrow，旧 bucket 路径走 lama.inpaint 的同名参数。此前 refine 分支
+        // 误调两参方法丢掉该值，导致二次修复与首遍算出同一张图、永远救不回残留块。
         this((source, boxes, extraDilation) -> refineProperties.isEnabled()
-                        ? refinedEraser.erase(source, boxes)
+                        ? refinedEraser.erase(source, boxes, extraDilation)
                         : lama.inpaint(source, boxes, extraDilation),
-                auditor, properties);
+                auditor, properties, refineProperties.isEnabled(), refinedEraser);
     }
 
     InpaintGate(Engine engine, InpaintQualityAuditor auditor, LamaProperties properties) {
+        this(engine, auditor, properties, false, null);
+    }
+
+    /** 唯一赋值点：final 字段只在最底层构造器里写一次，供上面两个构造器委托。 */
+    private InpaintGate(Engine engine, InpaintQualityAuditor auditor, LamaProperties properties,
+                        boolean refinePath, RefinedEraser refineEraser) {
         this.engine = engine;
         this.auditor = auditor;
         this.properties = properties;
+        this.refinePath = refinePath;
+        this.refineEraser = refineEraser;
     }
 
     /**
@@ -79,74 +105,114 @@ public class InpaintGate {
      * @return 擦除报告：图片、逐块 skip 标记、告警与复核列表
      */
     public InpaintReport erase(BufferedImage source, List<Rectangle> boxes) {
-        BufferedImage first = engine.erase(source, boxes, 0);
+        double threshold = properties.getResidualThreshold();
+        double inkThreshold = properties.getInkResidualThreshold();
+        Rectangle bounds = new Rectangle(0, 0, source.getWidth(), source.getHeight());
+        int w = source.getWidth();
+        int h = source.getHeight();
 
-        // 第一遍逐块验收：只以「笔画残留率」为客观判据
-        InpaintQualityAuditor.Report audit = auditor.audit(first, boxes,
-                new Rectangle(0, 0, source.getWidth(), source.getHeight()));
-        boolean[] skip = new boolean[boxes.size()];   // 新策略下恒为 false：译文必须绘制
-        double[] firstRatio = new double[boxes.size()];
-        List<Rectangle> failed = new ArrayList<>();
-        List<Integer> failedIndex = new ArrayList<>();
-        List<String> warnings = new ArrayList<>();
-        List<Rectangle> needsReview = new ArrayList<>();
-        for (int i = 0; i < boxes.size(); i++) {
-            Rectangle box = boxes.get(i);
-            double ratio = residualRatio(source, first, box);
-            firstRatio[i] = ratio;
+        // refine 路径导出实际重绘掩膜（所有框计划改动的并集），供损伤检测豁免计划内改动
+        byte[] eraseMask = refinePath ? new byte[w * h] : null;
+        BufferedImage result = refinePath
+                ? refineEraser.erase(source, boxes, 0, eraseMask)
+                : engine.erase(source, boxes, 0);
+        InpaintQualityAuditor.Report audit = auditor.audit(result, boxes, bounds);
+
+        int n = boxes.size();
+        double[] bestRatio = new double[n];
+        double[] bestInk = new double[n];
+        List<Integer> dirty = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            Rectangle box = boxes.get(i).intersection(bounds);
+            bestRatio[i] = residualRatio(source, result, box);
+            bestInk[i] = inkResidualRatio(source, result, box);
             boolean suspicious = audit.suspicious().contains(box);
-            /*
-             * 只按「笔画残留率」决定是否重擦：纹理可疑是审计口径的纹理判据，
-             * 加大 mask 半径重擦不会让它变好，反而会让 3 框小批次的策略选择
-             * 与 15 框整批不同（例如 VS 圆标首遍走 lama 擦净、二遍走 flat-ring
-             * 只覆盖掩膜而把白字放回），因此可疑块只记告警，不重擦。
-             */
-            if (ratio > properties.getResidualThreshold()) {
-                failed.add(box);
-                failedIndex.add(i);
-                log.info("擦除门禁：块 {} 首遍残留率 {}{}（二次优化）", i,
-                        String.format("%.3f", ratio), suspicious ? "，纹理可疑" : "");
+            if (!isClean(bestRatio[i], bestInk[i], threshold, inkThreshold)) {
+                dirty.add(i);
+                log.info("擦除门禁：块 {} 首遍残留率 {}，残存笔画 {}{}（二次优化）", i,
+                        String.format("%.3f", bestRatio[i]), String.format("%.3f", bestInk[i]),
+                        suspicious ? "，纹理可疑" : "");
             } else if (suspicious) {
-                log.info("擦除门禁：块 {} 首遍残留率 {}，纹理可疑但不重擦（仅提示复核）", i,
-                        String.format("%.3f", ratio));
+                log.info("擦除门禁：块 {} 残留率 {}，残存笔画 {}，纹理可疑但不重擦（仅提示复核）", i,
+                        String.format("%.3f", bestRatio[i]), String.format("%.3f", bestInk[i]));
             }
         }
 
-        BufferedImage result = first;
+        int attempts = Math.max(0, properties.getMaxRetry());
         int retryCount = 0;
-
-        // 第二遍：只对失败块重跑，mask 半径 +1；避免整图重复推理
-        if (!failed.isEmpty() && retryCount < Math.max(0, properties.getMaxRetry())) {
+        for (int attempt = 1; attempt <= attempts && !dirty.isEmpty(); attempt++) {
+            List<Rectangle> retryBoxes = new ArrayList<>(dirty.size());
+            for (int i : dirty) {
+                Rectangle box = boxes.get(i).intersection(bounds);
+                // 每轮把擦除框向外多放一点：掩膜漏掉的往往正是框外那圈辉光/投影
+                int pad = RETRY_BOX_EXPAND * attempt;
+                retryBoxes.add(new Rectangle(box.x - pad, box.y - pad,
+                        box.width + pad * 2, box.height + pad * 2).intersection(bounds));
+            }
             try {
-                BufferedImage second = engine.erase(source, failed, RETRY_EXTRA_DILATION);
-                result = copyImage(first);
-                paste(result, second, failed);
+                byte[] retryMask = refinePath ? new byte[w * h] : null;
+                BufferedImage second = refinePath
+                        ? refineEraser.erase(source, retryBoxes, attempt, retryMask)
+                        : engine.erase(source, retryBoxes, attempt);
                 retryCount++;
+                List<Integer> stillDirty = new ArrayList<>();
+                for (int k = 0; k < dirty.size(); k++) {
+                    int i = dirty.get(k);
+                    Rectangle box = boxes.get(i).intersection(bounds);
+                    double ratio = residualRatio(source, second, box);
+                    double ink = inkResidualRatio(source, second, box);
+                    double bestScore = bestRatio[i] + bestInk[i];
+                    if (ratio + ink + 1e-6 < bestScore) {
+                        // 逐块择优：把这一块（含外扩范围，吃掉框外辉光）贴回结果图
+                        paste(result, second, List.of(retryBoxes.get(k)));
+                        if (eraseMask != null && retryMask != null) {
+                            orRegion(eraseMask, retryMask, retryBoxes.get(k), w);
+                        }
+                        bestRatio[i] = ratio;
+                        bestInk[i] = ink;
+                    }
+                    if (!isClean(bestRatio[i], bestInk[i], threshold, inkThreshold)) {
+                        stillDirty.add(i);
+                    }
+                }
+                dirty = stillDirty;
             } catch (Exception e) {
-                log.warn("二次修复失败，沿用首遍结果：{}", e.getMessage());
+                log.warn("擦除门禁第 {} 轮二次修复失败，沿用当前结果：{}", attempt, e.getMessage());
+                break;
             }
         }
 
-        // 终判：逐块在「首遍」与「二次」之间择优，选残留率更低的；
-        // 仍超阈值只提示复核，绝不回贴原图、绝不吞掉译文。
-        for (int k = 0; k < failedIndex.size(); k++) {
-            int i = failedIndex.get(k);
-            Rectangle box = failed.get(k);
-            double secondRatio = residualRatio(source, result, box);
-            if (secondRatio > firstRatio[i]) {
-                // 首遍更干净：把首遍该块贴回结果图
-                paste(result, first, List.of(box));
-                secondRatio = firstRatio[i];
+        boolean[] skip = new boolean[boxes.size()];   // 新策略下恒为 false：译文必须绘制
+        List<Rectangle> needsReview = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            if (isClean(bestRatio[i], bestInk[i], threshold, inkThreshold)) {
+                continue;
             }
-            if (secondRatio > properties.getResidualThreshold()) {
-                needsReview.add(box);
-                warnings.add("inpaint:needsReview@" + box.x + "," + box.y);
-                log.warn("擦除门禁：块 {} 择优后残留率 {}，保留擦除结果并绘制译文（需复核）",
-                        i, String.format("%.3f", secondRatio));
-            }
+            Rectangle box = boxes.get(i).intersection(bounds);
+            needsReview.add(box);
+            warnings.add("inpaint:needsReview@" + box.x + "," + box.y);
+            log.warn("擦除门禁：块 {} 择优后残留率 {}，残存笔画 {}，保留擦除结果并绘制译文（需复核）",
+                    i, String.format("%.3f", bestRatio[i]), String.format("%.3f", bestInk[i]));
         }
 
-        return new InpaintReport(result, skip, warnings, retryCount, needsReview);
+        return new InpaintReport(result, skip, warnings, retryCount, needsReview, eraseMask);
+    }
+
+    /** 区域内把 retryMask 置进总掩膜（坐标对齐 w×h）。 */
+    private static void orRegion(byte[] dst, byte[] src, Rectangle area, int w) {
+        for (int y = Math.max(0, area.y); y < area.y + area.height; y++) {
+            for (int x = Math.max(0, area.x); x < area.x + area.width; x++) {
+                if (src[y * w + x] != 0) {
+                    dst[y * w + x] = 1;
+                }
+            }
+        }
+    }
+
+    /** 两项残留指标都在阈值内才算擦干净。 */
+    private static boolean isClean(double ratio, double ink, double ratioThreshold, double inkThreshold) {
+        return ratio <= ratioThreshold && ink <= inkThreshold;
     }
 
     /** 判定「像素被修复改动过」的灰度差阈值。 */
@@ -233,6 +299,172 @@ public class InpaintGate {
         return 1.0 - clean / (double) changed;
     }
 
+    /**
+     * 框内「残存笔画」比例：直接比较原图与擦除结果，检测掩膜漏掉、整块未擦的文字。
+     *
+     * <p>与 {@link #residualRatio} 互补：残留率只评价「被修复改动过」的像素，
+     * 掩膜没盖住的整段文字它完全看不到；本方法先在原图里找笔画（少数极性 +
+     * 足够强的局部梯度），再看擦除结果中同一批像素是否仍然保持同向高对比，
+     * 因此「一个字都没动」的块返回 1，正常擦除返回接近 0。</p>
+     *
+     * <p>照片纹理的渐变色带虽然整体偏亮，但局部梯度很小，不会进入笔画种子；
+     * 面积过小的连通域也会被过滤，避免把孤立噪点当成残留文字。</p>
+     *
+     * @return 0~1，1 表示笔画原样保留
+     */
+    public static double inkResidualRatio(BufferedImage before, BufferedImage after, Rectangle box) {
+        Rectangle area = box.intersection(new Rectangle(0, 0,
+                Math.min(before.getWidth(), after.getWidth()),
+                Math.min(before.getHeight(), after.getHeight())));
+        if (area.width < 8 || area.height < 8) {
+            return 0;
+        }
+        int step = Math.max(1, (int) Math.round(Math.sqrt((double) area.width * area.height / 16000.0)));
+        int sw = (area.width + step - 1) / step;
+        int sh = (area.height + step - 1) / step;
+        int total = sw * sh;
+        int[] beforeGray = new int[total];
+        int[] afterGray = new int[total];
+        int[] beforeEdge = new int[total];
+        int[] afterEdge = new int[total];
+        for (int gy = 0; gy < sh; gy++) {
+            int y = area.y + Math.min(area.height - 1, gy * step);
+            for (int gx = 0; gx < sw; gx++) {
+                int x = area.x + Math.min(area.width - 1, gx * step);
+                int i = gy * sw + gx;
+                beforeGray[i] = gray(before.getRGB(x, y));
+                afterGray[i] = gray(after.getRGB(x, y));
+                beforeEdge[i] = localEdge(before, x, y);
+                afterEdge[i] = localEdge(after, x, y);
+            }
+        }
+        int bgBefore = medianGray(beforeGray);
+        int bgAfter = medianGray(afterGray);
+
+        // 笔画是框内的「少数极性」：白字压暗底取亮侧，黑字压亮底取暗侧
+        int bright = 0;
+        int dark = 0;
+        for (int i = 0; i < total; i++) {
+            if (beforeGray[i] - bgBefore >= INK_CONTRAST) bright++;
+            else if (bgBefore - beforeGray[i] >= INK_CONTRAST) dark++;
+        }
+        double brightFrac = bright / (double) total;
+        double darkFrac = dark / (double) total;
+        if (brightFrac < 0.005 && darkFrac < 0.005) {
+            return 0;
+        }
+        // 两侧都占到大面积：整块是照片/复杂纹理，没有单一墨色极性，放弃判定
+        if (brightFrac >= 0.35 && darkFrac >= 0.35) {
+            return 0;
+        }
+        boolean brightInk;
+        if (brightFrac < 0.005) {
+            brightInk = false;
+        } else if (darkFrac < 0.005) {
+            brightInk = true;
+        } else if (brightFrac >= 0.35) {
+            brightInk = false;
+        } else if (darkFrac >= 0.35) {
+            brightInk = true;
+        } else {
+            brightInk = brightFrac <= darkFrac;
+        }
+        if (brightInk ? brightFrac < 0.005 : darkFrac < 0.005) {
+            return 0;
+        }
+
+        boolean[] ink = new boolean[total];
+        int inkCount = 0;
+        for (int i = 0; i < total; i++) {
+            int contrast = brightInk ? beforeGray[i] - bgBefore : bgBefore - beforeGray[i];
+            // 渐变纹理的对比度可能很高，但边缘梯度很小；两个条件同时满足才是笔画
+            if (contrast >= INK_CONTRAST && beforeEdge[i] >= INK_EDGE) {
+                ink[i] = true;
+                inkCount++;
+            }
+        }
+        if (inkCount < 8) {
+            return 0;
+        }
+
+        // 连通域过滤：文字笔画成串，照片噪点多半是孤立像素
+        boolean[] visited = new boolean[total];
+        int[] queue = new int[total];
+        int minComponent = Math.max(4, inkCount / 200);
+        int kept = 0;
+        int residual = 0;
+        for (int start = 0; start < total; start++) {
+            if (!ink[start] || visited[start]) {
+                continue;
+            }
+            int head = 0;
+            int tail = 0;
+            queue[tail++] = start;
+            visited[start] = true;
+            while (head < tail) {
+                int p = queue[head++];
+                int px = p % sw;
+                int py = p / sw;
+                if (px > 0) tail = push(p - 1, ink, visited, queue, tail);
+                if (px + 1 < sw) tail = push(p + 1, ink, visited, queue, tail);
+                if (py > 0) tail = push(p - sw, ink, visited, queue, tail);
+                if (py + 1 < sh) tail = push(p + sw, ink, visited, queue, tail);
+            }
+            if (tail < minComponent) {
+                continue;
+            }
+            for (int q = 0; q < tail; q++) {
+                int p = queue[q];
+                kept++;
+                int contrast = brightInk ? afterGray[p] - bgAfter : bgAfter - afterGray[p];
+                // 同一位置仍保持同向高对比，且灰度基本没变：这撮笔画没被擦掉
+                if (contrast >= INK_RESIDUAL_CONTRAST && afterEdge[p] >= INK_RESIDUAL_EDGE
+                        && Math.abs(afterGray[p] - beforeGray[p]) <= 24) {
+                    residual++;
+                }
+            }
+        }
+        return kept == 0 ? 0 : residual / (double) kept;
+    }
+
+    /** 连通域 BFS：命中且未访问时入队并标记，返回新的队尾下标。 */
+    private static int push(int index, boolean[] ink, boolean[] visited, int[] queue, int tail) {
+        if (!ink[index] || visited[index]) {
+            return tail;
+        }
+        visited[index] = true;
+        queue[tail] = index;
+        return tail + 1;
+    }
+
+    /** 采样点与上下左右邻点的最大灰度差（局部梯度）。 */
+    private static int localEdge(BufferedImage image, int x, int y) {
+        int g = gray(image.getRGB(x, y));
+        int max = 0;
+        if (x > 0) max = Math.max(max, Math.abs(g - gray(image.getRGB(x - 1, y))));
+        if (x + 1 < image.getWidth()) max = Math.max(max, Math.abs(g - gray(image.getRGB(x + 1, y))));
+        if (y > 0) max = Math.max(max, Math.abs(g - gray(image.getRGB(x, y - 1))));
+        if (y + 1 < image.getHeight()) max = Math.max(max, Math.abs(g - gray(image.getRGB(x, y + 1))));
+        return max;
+    }
+
+    /** 灰度数组的中位数（直方图法）。 */
+    private static int medianGray(int[] values) {
+        int[] histogram = new int[256];
+        for (int value : values) {
+            histogram[Math.max(0, Math.min(255, value))]++;
+        }
+        int half = values.length / 2;
+        int seen = 0;
+        for (int value = 0; value < 256; value++) {
+            seen += histogram[value];
+            if (seen > half) {
+                return value;
+            }
+        }
+        return 128;
+    }
+
     /** 把 from 图中各框区域的内容贴到 to 图上（同尺寸坐标拷贝）。 */
     private static void paste(BufferedImage to, BufferedImage from, List<Rectangle> boxes) {
         Graphics2D g = to.createGraphics();
@@ -271,17 +503,5 @@ public class InpaintGate {
     private static int gray(int rgb) {
         return (int) (0.299 * ((rgb >> 16) & 0xFF)
                 + 0.587 * ((rgb >> 8) & 0xFF) + 0.114 * (rgb & 0xFF));
-    }
-
-    private static BufferedImage copyImage(BufferedImage source) {
-        BufferedImage copy = new BufferedImage(source.getWidth(), source.getHeight(),
-                BufferedImage.TYPE_INT_RGB);
-        Graphics2D g = copy.createGraphics();
-        try {
-            g.drawImage(source, 0, 0, null);
-        } finally {
-            g.dispose();
-        }
-        return copy;
     }
 }

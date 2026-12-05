@@ -37,12 +37,19 @@ public class TranslationValidator {
                 warnings.add(u.id() + ":empty");
                 continue;
             }
-            if (isChinese(target) && latinRatio(t) > 0.5) {
+            /*
+             * 未翻译双向检查（2026-11-28）：原实现只查「目标中文但译文是英文」，
+             * 中译英时模型整段吐回中文（森宝详情-2/15 实测）会被放过，随后
+             * isNoOp 判成「原文=译文」直接保留原像素，中文原样留在成图。
+             * 目标非中文时改查 CJK 占比，同样标记 untranslated 走兜底。
+             */
+            if (isChinese(target) ? latinRatio(t) > 0.5 : cjkRatio(t) > 0.5) {
                 warnings.add(u.id() + ":untranslated");
             }
-            if (t.length() > u.maxCharsPerLine() * u.maxLines() * LENGTH_TOLERANCE) {
-                warnings.add(u.id() + ":too-long");
-            }
+            /*
+             * P1-3：估算超长不再进入 warnings。英文按方块字估算会高估 1.5~2 倍，
+             * 大部分告警并不对应真实截断；真实溢出改由渲染端 ellipsis 检测上报。
+             */
             String term = TranslationGlossary.match(u.text());
             if (term != null) {
                 /*
@@ -101,5 +108,20 @@ public class TranslationValidator {
             }
         }
         return total == 0 ? 0 : (double) latin / total;
+    }
+
+    /** CJK 汉字占比（中译英未翻译检测）。 */
+    private double cjkRatio(String text) {
+        int cjk = 0;
+        int total = 0;
+        for (char ch : text.toCharArray()) {
+            if (Character.isLetter(ch)) {
+                total++;
+                if (ch >= 0x4E00 && ch <= 0x9FFF) {
+                    cjk++;
+                }
+            }
+        }
+        return total == 0 ? 0 : (double) cjk / total;
     }
 }

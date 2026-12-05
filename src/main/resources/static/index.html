@@ -1,146 +1,1569 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-    <meta charset="UTF-8">
-    <!-- 移动端适配：让页面按设备宽度渲染，配合 CSS 中的媒体查询实现响应式布局 -->
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>图片翻译 · Image Translator</title>
-    <!-- 样式表由 Spring Boot 从 classpath:/static/css/ 目录直接对外提供 -->
-    <link rel="stylesheet" href="/css/style.css">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AI 图片翻译 · 保留原版排版</title>
+<link rel="icon" href="/favicon.ico" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300..700&display=swap" media="print" onload="this.media='all'" />
+<script>
+/* 主题初始化：localStorage 优先，其次跟随系统；在首帧前设置，避免深浅切换闪烁 */
+(function(){
+  try{
+    var t = localStorage.getItem('qtwl-theme');
+    if (!t) t = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = t;
+  }catch(e){ document.documentElement.dataset.theme = 'dark'; }
+})();
+</script>
+<style>
+  /* ============================================================
+     千图无量 · AI 图片翻译 工作台样式
+     设计规范：DESIGN.md（Linear 风格：近黑画布 / 靛紫强调 / 亮度分层）
+     深色为默认主题，html[data-theme="light"] 切换浅色主题
+     后端：Spring Boot image-translator（/api/translate · /api/edits · /api/jobs）
+     ============================================================ */
+  :root{
+    /* 表面 / 画布 */
+    --canvas:#08090A; --panel:#0F1011; --panel-glass:rgba(15,16,17,.85);
+    --surface:#191A1B; --surface-hover:#28282C;
+    --mat:#F7F8F8; --mat-alt:#E9EDF3;
+    /* 文字（主 / 次 / 弱 / 最弱） */
+    --ink:#F7F8F8; --sub:#D0D6E0; --muted:#8A8F98; --faint:#62666D;
+    /* 品牌（唯一彩色）与状态色 */
+    --brand:#5E6AD2; --accent:#7170FF; --accent-hover:#828FFF;
+    --success:#10B981; --warning:#F5B74E; --danger:#F87171;
+    /* 边框 / 填充（半透明白，深色主题用） */
+    --border:rgba(255,255,255,.08); --border-subtle:rgba(255,255,255,.05);
+    --border-strong:rgba(255,255,255,.14);
+    --chip:rgba(255,255,255,.05); --input-bg:rgba(255,255,255,.03);
+    --hover-bg:rgba(255,255,255,.06);
+    --radius:12px; --radius-sm:10px;
+    --shadow:0 1px 2px rgba(0,0,0,.20),0 8px 24px -12px rgba(0,0,0,.40);
+    --ring:0 0 0 2px #7170FF,0 0 0 4px rgba(113,112,255,.25);
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+    /* 旧变量别名：映射到新令牌，避免遗漏引用 */
+    --page-bg:var(--canvas); --green:var(--accent); --green-dark:var(--accent-hover);
+    --green-light:rgba(113,112,255,.10); --blue:var(--brand); --blue-light:rgba(94,106,210,.12);
+    --red:var(--danger); --red-light:rgba(248,113,113,.08); --red-border:rgba(248,113,113,.30);
+    --amber:var(--warning); --amber-light:rgba(245,183,78,.08); --amber-border:rgba(245,183,78,.30);
+  }
+  /* 浅色主题（用户切换 / 跟随系统） */
+  html[data-theme="light"]{
+    --canvas:#F7F8F8; --panel:#FFFFFF; --panel-glass:rgba(255,255,255,.88);
+    --surface:#FFFFFF; --surface-hover:#F3F4F5;
+    --mat:#FFFFFF; --mat-alt:#E9EDF3;
+    --ink:#08090A; --sub:#34343A; --muted:#62666D; --faint:#8A8F98;
+    --border:#E6E6E6; --border-subtle:#ECECEE; --border-strong:#D0D6E0;
+    --chip:#F0F1F3; --input-bg:#F5F6F7; --hover-bg:rgba(8,9,10,.05);
+    --shadow:0 1px 2px rgba(15,23,42,.05),0 8px 24px -12px rgba(15,23,42,.12);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  html{color-scheme:dark}
+  html[data-theme="light"]{color-scheme:light}
+  body{
+    font-family:"Inter","Inter Variable",-apple-system,"Segoe UI","PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;
+    font-feature-settings:"cv01","ss03";
+    color:var(--ink);background:var(--canvas);min-height:100%;
+    -webkit-font-smoothing:antialiased;letter-spacing:.008em;
+    position:relative;z-index:0;overflow-x:hidden;
+  }
+  a{color:inherit;text-decoration:none}
+  button{font:inherit;cursor:pointer}
+  button,input,select,textarea{-webkit-tap-highlight-color:transparent}
+  ::selection{background:rgba(113,112,255,.32)}
+  ::-webkit-scrollbar-track{background:var(--canvas)}
+  ::-webkit-scrollbar-thumb{background:#3A3B40;border-radius:999px}
+  ::-webkit-scrollbar-thumb:hover{background:#4A4B52}
+  html[data-theme="light"] ::-webkit-scrollbar-thumb{background:#C7CDD8}
+  [hidden]{display:none!important}
+
+  /* 跳转链接：键盘 Tab 首个焦点（无障碍） */
+  .skip-link{
+    position:fixed;left:16px;top:-48px;z-index:100;
+    background:var(--brand);color:#fff;padding:9px 16px;border-radius:8px;
+    font-size:13px;font-weight:600;transition:top .15s;
+  }
+  .skip-link:focus-visible{top:12px;outline:none;box-shadow:var(--ring)}
+
+  /* ---------- 顶部页头条 ---------- */
+  .topbar{
+    position:sticky;top:0;z-index:20;
+    display:flex;align-items:center;justify-content:space-between;gap:14px;
+    padding:13px max(20px,calc((100% - 1440px)/2 + 20px));
+    background:var(--panel-glass);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+    border-bottom:1px solid var(--border-subtle);
+  }
+  .brand{display:flex;align-items:center;gap:12px;min-width:0}
+  .logo{
+    width:38px;height:38px;border-radius:10px;display:grid;place-items:center;
+    color:#fff;font-weight:600;font-size:18px;flex:none;background:var(--brand);
+  }
+  .brand h1{margin:0;font-size:19px;line-height:1.15;letter-spacing:-.01em;font-weight:510;white-space:nowrap}
+  .brand p{margin:2px 0 0;font-size:12px;color:var(--muted);white-space:nowrap}
+  .head-actions{display:flex;align-items:center;gap:8px;flex:none}
+  .engine-pill{
+    display:inline-flex;align-items:center;gap:7px;padding:7px 13px;border-radius:999px;
+    font-weight:500;font-size:12.5px;white-space:nowrap;color:var(--sub);
+    background:var(--input-bg);border:1px solid var(--border);
+  }
+  .engine-pill .dot{width:8px;height:8px;border-radius:50%;background:var(--success);flex:none}
+  .engine-pill.demo{color:var(--warning);background:rgba(245,183,78,.08);border-color:rgba(245,183,78,.30)}
+  .engine-pill.demo .dot{background:var(--warning)}
+  /* 主题切换（图标圆钮） */
+  .theme-btn{
+    width:34px;height:34px;border-radius:50%;display:grid;place-items:center;
+    background:var(--input-bg);border:1px solid var(--border);color:var(--sub);
+    transition:background .15s,color .15s,border-color .15s;
+  }
+  .theme-btn:hover{background:var(--hover-bg);color:var(--ink);border-color:var(--border-strong)}
+  .theme-btn:focus-visible{outline:none;box-shadow:var(--ring)}
+  .theme-btn .i-sun{display:none}
+  html[data-theme="light"] .theme-btn .i-sun{display:block}
+  html[data-theme="light"] .theme-btn .i-moon{display:none}
+
+  /* ---------- 三栏工作台：左 330 / 中自适应 / 右 320 ---------- */
+  .wrap{
+    max-width:1440px;margin:0 auto;
+    padding:18px 20px 40px;
+    display:grid;grid-template-columns:330px minmax(0,1fr) 320px;
+    gap:16px;align-items:start;
+  }
+  .col{display:grid;gap:16px;min-width:0}
+
+  /* ---------- 卡片 ---------- */
+  .card{
+    background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:16px;min-width:0;
+  }
+  .card-head{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
+  .card-head h2{
+    margin:0;font-size:14.5px;font-weight:510;letter-spacing:-.01em;color:var(--ink);position:relative;padding-left:11px;
+  }
+  .card-head h2::before{
+    content:"";position:absolute;left:0;top:50%;transform:translateY(-50%);
+    width:3px;height:14px;border-radius:999px;background:var(--accent);
+  }
+  .card-note{margin-left:auto;font-size:12px;color:var(--faint)}
+
+  /* ---------- 上传区 ---------- */
+  .dropzone{
+    border:1.5px dashed var(--border-strong);border-radius:var(--radius);padding:24px 16px;text-align:center;
+    background:var(--input-bg);outline:none;cursor:pointer;
+    transition:border-color .15s,background .15s;
+  }
+  .dropzone:hover{border-color:var(--accent);background:rgba(113,112,255,.04)}
+  .dropzone.drag{border-color:var(--accent);background:rgba(113,112,255,.10)}
+  .dropzone:focus-visible{box-shadow:var(--ring)}
+  .dz-icon{
+    width:48px;height:48px;margin:0 auto 10px;border-radius:12px;display:grid;place-items:center;
+    background:var(--chip);color:var(--accent);
+  }
+  .dz-title{margin:0;font-weight:500;font-size:14.5px;color:var(--ink)}
+  .dz-sub{margin:6px 0 14px;font-size:12px;color:var(--muted);line-height:1.55}
+  .dz-actions{display:flex;gap:9px;justify-content:center;flex-wrap:wrap}
+  .dz-file{
+    margin:0 0 12px;padding:7px 11px;border-radius:8px;background:var(--chip);border:1px solid var(--border-subtle);
+    font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:8px;text-align:left;
+  }
+  .dz-file b{color:var(--ink);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dz-file em{font-style:normal;color:var(--faint);flex:none;font-variant-numeric:tabular-nums}
+
+  /* ---------- 按钮 ---------- */
+  .btn{
+    border:1px solid transparent;border-radius:8px;
+    padding:9px 14px;font-weight:500;font-size:13.5px;user-select:none;
+    transition:background .15s,color .15s,border-color .15s,box-shadow .15s,transform .1s;
+  }
+  .btn:active{transform:translateY(1px)}
+  .btn.primary{color:#fff;background:var(--brand)}
+  .btn.primary:hover{background:var(--accent-hover)}
+  .btn.ghost{color:var(--sub);background:var(--input-bg);border-color:var(--border)}
+  .btn.ghost:hover{background:var(--hover-bg);color:var(--ink);border-color:var(--border-strong)}
+  .btn.danger{color:var(--danger);background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.30)}
+  .btn.danger:hover{background:rgba(248,113,113,.20)}
+  .btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+  .btn:focus-visible,.link-btn:focus-visible,.seg button:focus-visible,
+  .ed-mini:focus-visible,.dropzone:focus-visible,.theme-btn:focus-visible{outline:none;box-shadow:var(--ring)}
+  .btn.wide{width:100%}
+
+  .link-btn{border:0;background:none;color:var(--accent);font-size:12.5px;font-weight:500;padding:2px 4px}
+  .link-btn:hover{text-decoration:underline}
+  .link-btn:disabled{color:var(--faint);text-decoration:none;cursor:not-allowed}
+
+  /* ---------- 翻译参数 ---------- */
+  .controls{display:grid;gap:12px}
+  .field{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px;color:var(--sub)}
+  .field > label{font-weight:500;color:var(--sub);flex:none}
+  .field select{
+    flex:1;min-width:0;padding:8px 30px 8px 12px;border-radius:8px;
+    border:1px solid var(--border);background:var(--input-bg);color:var(--ink);
+    font:inherit;font-size:13.5px;cursor:pointer;outline:none;
+    -webkit-appearance:none;appearance:none;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238A8F98' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'><path d='M6 9l6 6 6-6'/></svg>");
+    background-repeat:no-repeat;background-position:right 10px center;
+  }
+  .field select:hover{border-color:var(--border-strong)}
+  .field select:focus{border-color:var(--accent);box-shadow:var(--ring)}
+  .field.lang-field{display:grid;grid-template-columns:1fr;gap:6px}
+  .field.lang-field > label{line-height:1.25}
+  .field.lang-field select{width:100%;min-width:200px;font-size:12px;padding-right:26px}
+  @media (max-width:520px){
+    .field.lang-field select{font-size:11.5px}
+  }
+  .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .actions .wide{grid-column:1/-1}
+  .actions #translateBtn{min-height:44px;font-size:14.5px;letter-spacing:.05em;border-radius:8px}
+  .param-links{
+    display:flex;align-items:center;justify-content:center;gap:6px;
+    padding-top:11px;border-top:1px dashed var(--border-subtle);
+  }
+  .link-sep{color:var(--faint);font-size:12px}
+
+  /* ---------- 中栏：工具条 ---------- */
+  .result-panel{display:flex;flex-direction:column;min-height:420px;padding:14px}
+  .toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;min-height:34px}
+  .seg{
+    display:inline-flex;gap:2px;padding:2px;border:1px solid var(--border);
+    border-radius:999px;background:var(--input-bg);
+  }
+  .seg button{
+    border:0;background:transparent;padding:6px 13px;border-radius:999px;
+    font-weight:500;font-size:12.5px;color:var(--muted);
+    transition:color .15s,background .15s;
+  }
+  .seg button:hover{color:var(--ink)}
+  /* 查看模式选中：抬升表面 + 紫字 */
+  .seg button.active{background:var(--surface-hover);color:var(--accent-hover);box-shadow:0 1px 3px rgba(0,0,0,.35)}
+  html[data-theme="light"] .seg button.active{box-shadow:0 1px 3px rgba(15,23,42,.10)}
+  .head-hint{
+    font-size:12px;color:var(--warning);background:rgba(245,183,78,.08);
+    border:1px solid rgba(245,183,78,.30);border-radius:999px;padding:4px 11px;
+  }
+
+  /* ---------- 中栏：画布区 ---------- */
+  .stage-wrap{position:relative;display:none}
+  .stage-row{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
+  /* 对比模式：原图与译文并排 */
+  .stage-row.cmp{grid-template-columns:1fr 1fr}
+  @media (max-width:860px){.stage-row.cmp{grid-template-columns:1fr}}
+  .stage-col{min-width:0}
+  .stage-label{
+    font-size:11.5px;color:var(--muted);font-weight:500;margin:0 0 6px 2px;
+  }
+  /* 图片浅色相框：译文在浅底上呈现，所见即导出所得 */
+  .stage{
+    position:relative;display:inline-block;justify-self:start;width:max-content;max-width:100%;
+    line-height:0;border-radius:8px;overflow:hidden;background:var(--mat);
+    border:1px solid var(--border-subtle);
+    box-shadow:0 2px 6px rgba(0,0,0,.25),0 16px 36px -18px rgba(0,0,0,.45);
+  }
+  html[data-theme="light"] .stage{box-shadow:0 2px 6px rgba(15,23,42,.08),0 16px 36px -18px rgba(15,23,42,.30)}
+  .stage img{display:block;max-width:100%;height:auto}
+  /* 预览适配模式：画布锁定为可视区高度，图片等比完整缩放，不撑出长页面 */
+  .stage.fit{
+    display:block;width:100%;justify-self:stretch;
+    height:min(72vh,900px);min-height:320px;
+    background-color:var(--mat);
+    background-image:
+      linear-gradient(45deg,var(--mat-alt) 25%,transparent 25%,transparent 75%,var(--mat-alt) 75%),
+      linear-gradient(45deg,var(--mat-alt) 25%,transparent 25%,transparent 75%,var(--mat-alt) 75%);
+    background-size:20px 20px;background-position:0 0,10px 10px;
+    box-shadow:none;border:1px solid var(--border-subtle);
+  }
+  .stage.fit img{width:100%;height:100%;object-fit:contain;max-width:none;box-shadow:0 2px 12px rgba(0,0,0,.18)}
+  html[data-theme="light"] .stage.fit img{box-shadow:0 2px 12px rgba(15,23,42,.14)}
+  /* 文字图层覆盖层：块按百分比定位，点击选中 / 拖动移动 */
+  #layerOverlay{
+    position:absolute;inset:0;z-index:2;touch-action:none;
+  }
+  .layer{
+    position:absolute;display:flex;align-items:center;
+    justify-content:var(--lay-align,flex-start);
+    padding:2px 4px;line-height:1.25;
+    border:1px dashed rgba(14,159,110,0);border-radius:4px;cursor:grab;
+    /* 旋转：与后端一致，绕文本框中心（transform-origin 默认即中心） */
+    transform:rotate(var(--lay-rot,0deg));
+    /* 默认不渲染文字：结果图已烧入译文，重叠显示会形成「两层文字」重影 */
+    color:transparent;text-shadow:none;
+  }
+  /* 文字放进内层容器裁剪，外层保持 overflow 可见以容纳手柄 */
+  .lay-text{min-width:0;overflow:hidden;word-break:break-word}
+  /* 仅拖拽 / 缩放 / 旋转中显示文字，便于看清字块实时位置；松手重绘后恢复隐藏 */
+  .layer.dragging{color:var(--lay-color,#1c2333);text-shadow:0 0 3px rgba(255,255,255,.5)}
+  /* 四边隐形拖拽热区：选中后悬停边缘出现调整光标；方框本身只显示四周虚线 */
+  .layer .h{display:none;position:absolute}
+  .layer.sel .h{display:block}
+  .layer .h-n{left:0;right:0;top:-6px;height:12px;cursor:ns-resize}
+  .layer .h-s{left:0;right:0;bottom:-6px;height:12px;cursor:ns-resize}
+  .layer .h-e{top:0;bottom:0;right:-6px;width:12px;cursor:ew-resize}
+  .layer .h-w{top:0;bottom:0;left:-6px;width:12px;cursor:ew-resize}
+  /* 四角隐形热区：等比缩放（对角锚定，字号同步变化），光标指示对角方向 */
+  .layer .h-c{width:16px;height:16px}
+  .layer .h-nw{left:-8px;top:-8px;cursor:nwse-resize}
+  .layer .h-ne{right:-8px;top:-8px;cursor:nesw-resize}
+  .layer .h-se{right:-8px;bottom:-8px;cursor:nwse-resize}
+  .layer .h-sw{left:-8px;bottom:-8px;cursor:nesw-resize}
+  /* 顶部圆点：旋转手柄（随块一起旋转） */
+  .layer .h-rotate{
+    display:none;position:absolute;left:50%;top:-24px;width:14px;height:14px;
+    border-radius:50%;background:#fff;border:2px solid var(--accent);
+    box-shadow:0 1px 3px rgba(0,0,0,.35);transform:translateX(-50%);cursor:grab;
+  }
+  .layer.sel .h-rotate{display:block}
+  /* 隐形扩大热区：小字号块也容易点中 */
+  .layer::before{content:'';position:absolute;inset:-5px}
+  .layer:hover{background:rgba(113,112,255,.10);border-color:rgba(113,112,255,.45)}
+  .layer.sel{border:1.5px dashed var(--accent);background:rgba(113,112,255,.14);cursor:grab;z-index:3}
+  .layer.off{opacity:.35;border-style:dotted}
+
+  .loading{
+    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;
+    border-radius:8px;background:rgba(8,9,10,.72);backdrop-filter:blur(3px);
+    font-size:13.5px;color:var(--ink);font-weight:500;
+  }
+  html[data-theme="light"] .loading{background:rgba(255,255,255,.78);color:var(--sub)}
+  .spinner{
+    width:17px;height:17px;border-radius:50%;
+    border:2px solid rgba(255,255,255,.18);border-top-color:var(--accent);
+    animation:spin .8s linear infinite;
+  }
+  html[data-theme="light"] .spinner{border-color:rgba(8,9,10,.15)}
+  @keyframes spin{to{transform:rotate(360deg)}}
+
+  .empty{
+    flex:1;display:grid;place-items:center;text-align:center;
+    color:var(--muted);font-size:13px;padding:40px 12px;
+    border:1px dashed var(--border-strong);border-radius:var(--radius);margin-top:2px;
+    background:var(--input-bg);
+  }
+  .empty svg{width:52px;height:52px;opacity:.45;margin-bottom:10px;color:var(--faint)}
+
+  /* 状态 chips 行（引擎 · 语言 · 行数 · 耗时，由 JS 写入） */
+  .meta{
+    margin-top:12px;padding:8px 12px;border-radius:999px;align-self:flex-start;max-width:100%;
+    font-size:12px;color:var(--muted);background:var(--chip);border:1px solid var(--border-subtle);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .error-banner{
+    display:none;margin-bottom:12px;padding:10px 14px;border-radius:8px;
+    font-size:13px;line-height:1.5;color:var(--danger);
+    background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.25);
+    border-left:3px solid var(--danger);
+  }
+  .error-banner.show{display:block}
+
+  /* ---------- 右栏：文字图层编辑面板 ---------- */
+  .editor{
+    position:sticky;top:calc(var(--ed-top,64px) + 12px);
+    max-height:calc(100vh - var(--ed-top,64px) - 24px);overflow-y:auto;overscroll-behavior:contain;
+  }
+  .editor-head{display:flex;align-items:center;gap:8px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px dashed var(--border-subtle)}
+  .editor-head b{font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+  .ed-hint{display:block;font-size:11.5px;color:var(--muted);margin:-4px 0 10px}
+  .ed-close{
+    margin-left:auto;flex:none;width:26px;height:26px;border:0;border-radius:8px;
+    background:transparent;color:var(--muted);font-size:18px;line-height:1;
+    display:grid;place-items:center;transition:background .15s,color .15s;
+  }
+  .ed-close:hover{background:var(--chip);color:var(--ink)}
+  .ed-close:focus-visible{outline:none;box-shadow:var(--ring)}
+  .ed-label{display:block;font-size:12px;color:var(--muted);margin:0 0 6px}
+  .ed-orig{
+    padding:7px 9px;border:1px dashed var(--border-subtle);border-radius:8px;background:var(--input-bg);
+    font-size:12.5px;line-height:1.5;color:var(--sub);word-break:break-word;
+    max-height:88px;overflow-y:auto;user-select:text;cursor:text;
+  }
+  .ed-orig:empty::after{content:"（未提供原文）";opacity:.6}
+  .f-input{
+    width:100%;padding:10px 12px;border-radius:8px;
+    border:1px solid var(--border);background:var(--input-bg);color:var(--ink);
+    font:inherit;font-size:13.5px;outline:none;
+    transition:border-color .15s,box-shadow .15s,background .15s;
+  }
+  .f-input::placeholder{color:var(--faint)}
+  .f-input:focus{border-color:var(--accent);background:var(--surface-hover);box-shadow:var(--ring)}
+  .ed-text{resize:vertical;min-height:54px;line-height:1.5}
+  .ed-row{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:10px}
+  .ed-row.single{grid-template-columns:1fr}
+  .ed-field{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);min-width:0}
+  .ed-field > span{flex:none}
+  .ed-field select,.ed-field input[type=number]{
+    flex:1;min-width:0;padding:6px 9px;border:1px solid var(--border);border-radius:8px;
+    background:var(--input-bg);color:var(--ink);font:inherit;font-size:12.5px;outline:none;
+  }
+  .ed-field select{
+    -webkit-appearance:none;appearance:none;padding-right:24px;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%238A8F98' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'><path d='M6 9l6 6 6-6'/></svg>");
+    background-repeat:no-repeat;background-position:right 8px center;
+  }
+  .ed-field select:focus,.ed-field input[type=number]:focus{border-color:var(--accent);box-shadow:var(--ring)}
+  .ed-field input[type=color]{
+    width:38px;height:30px;padding:0;border:1px solid var(--border);border-radius:8px;background:var(--input-bg);cursor:pointer;flex:none;
+  }
+  .ed-check{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--sub);user-select:none}
+  .ed-check input{accent-color:var(--brand)}
+  .ed-mini{
+    min-height:28px;padding:5px 8px;border:1px solid var(--border);border-radius:8px;
+    background:var(--input-bg);color:var(--sub);font:inherit;font-size:12px;line-height:1.2;
+    cursor:pointer;white-space:nowrap;transition:border-color .15s,background .15s,color .15s;
+  }
+  .ed-mini:hover:not(:disabled){border-color:var(--border-strong);background:var(--chip);color:var(--ink)}
+  .ed-mini:active:not(:disabled){transform:translateY(1px)}
+  .ed-mini:disabled{opacity:.45;cursor:not-allowed}
+  .ed-actions{display:flex;gap:10px;margin-top:14px;padding-top:12px;border-top:1px dashed var(--border-subtle)}
+  .ed-actions .btn{min-height:34px;font-size:12.5px;flex:1}
+  .ed-apply{margin-top:10px}
+  /* 编辑面板隐藏时右栏显示占位卡（纯 CSS 状态检测） */
+  .ed-ph{display:none;color:var(--muted);font-size:12.5px;line-height:1.7;text-align:center;padding:22px 14px}
+  .ed-ph b{display:block;color:var(--ink);font-size:13px;margin-bottom:6px}
+  #editor[hidden] + .ed-ph{display:block}
+
+  /* ---------- 页脚 ---------- */
+  .foot{
+    max-width:1440px;margin:0 auto;padding:0 20px 30px;
+    color:var(--faint);font-size:12px;text-align:center;line-height:1.8;
+  }
+  .foot .beian{margin-top:4px}
+  .foot .beian a{color:inherit;text-decoration:none;border-bottom:1px dotted currentColor}
+  .foot .beian a:hover{color:var(--ink)}
+
+  /* ---------- 轻提示 ---------- */
+  .toast{
+    position:fixed;left:50%;bottom:26px;z-index:60;
+    transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;
+    background:var(--surface);color:var(--ink);border:1px solid var(--border);
+    padding:10px 16px;border-radius:999px;font-size:13px;
+    max-width:90vw;box-shadow:0 10px 30px rgba(0,0,0,.45);
+    transition:opacity .2s ease,transform .25s ease;
+  }
+  html[data-theme="light"] .toast{box-shadow:0 10px 30px rgba(15,23,42,.20)}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  /* 滚动条统一细化 */
+  .editor{scrollbar-width:thin;scrollbar-color:#3A3B40 transparent}
+  html[data-theme="light"] .editor{scrollbar-color:#C7CDD8 transparent}
+  .editor::-webkit-scrollbar{width:8px;height:8px}
+  .editor::-webkit-scrollbar-thumb{background:#3A3B40;border-radius:999px;border:2px solid transparent;background-clip:content-box}
+  html[data-theme="light"] .editor::-webkit-scrollbar-thumb{background:#C7CDD8;border:2px solid transparent;background-clip:content-box}
+
+  /* 触屏：表单控件放大，避免 iOS 聚焦自动缩放 */
+  @media (pointer:coarse){
+    .field select,.f-input,.ed-field select,.ed-field input[type=number]{font-size:16px}
+  }
+
+  /* ---------- 响应式 ---------- */
+  /* 中窄屏：右栏并入主流，先保画布宽度 */
+  @media (max-width:1279px){
+    .wrap{grid-template-columns:300px minmax(0,1fr)}
+    .col-right{grid-column:1/-1;grid-row:2}
+    .editor{position:static;max-height:none}
+  }
+  /* 窄屏：三栏纵向堆叠 */
+  @media (max-width:860px){
+    .wrap{grid-template-columns:1fr;padding:14px 14px 32px}
+    .col-left{grid-row:auto}
+    .col-right{grid-column:auto;grid-row:auto}
+    .topbar{flex-wrap:wrap;padding:12px 14px}
+    .brand p{max-width:60vw;overflow:hidden;text-overflow:ellipsis}
+    .card{padding:14px}
+  }
+
+  /* 降低动效偏好 */
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important}
+  }
+</style>
 </head>
 <body>
-<!--
-  页面整体采用「左侧操作 + 右侧结果」的两栏布局（窄屏时由 CSS 改为单栏）。
-  所有带 id 的元素都是 app.js 的操作目标，id 命名与 js/app.js 中的 els 对象一一对应。
--->
-<div class="page">
-    <!-- 顶部：品牌标识 + 当前翻译引擎徽标（由 /api/config 动态填充） -->
-    <header class="header">
-        <div class="brand">
-            <div class="brand-icon">译</div>
-            <div>
-                <h1>图片翻译</h1>
-                <p>上传图片 → 文字识别 → 智能翻译 → 回写图片</p>
-            </div>
+
+<a class="skip-link" href="#main">跳到主内容</a>
+
+<!-- 顶部页头条：标题 + 当前翻译引擎徽标 + 主题切换 -->
+<header class="topbar">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">译</div>
+    <div>
+      <h1>千图无量</h1>
+      <p>识别图片文字并翻译，自动还原原始排版 </p>
+    </div>
+  </div>
+  <div class="head-actions">
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="切换深浅主题" title="切换深浅主题">
+      <svg class="i-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      <svg class="i-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </button>
+    <span class="engine-pill" id="enginePill" title="当前翻译引擎">
+      <span class="dot" aria-hidden="true"></span><span id="engineText">检测中…</span>
+    </span>
+  </div>
+</header>
+
+<main class="wrap" id="main">
+  <!-- 左栏：上传 / 翻译参数 -->
+  <div class="col col-left">
+
+    <section class="card">
+      <div class="card-head">
+        <h2>上传图片</h2>
+        <span class="card-note">≤ 10MB</span>
+      </div>
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="上传图片">
+        <div class="dz-icon">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 16l4.6-4.6a2 2 0 0 1 2.8 0L16 16"/><path d="M14 14l1.6-1.6a2 2 0 0 1 2.8 0L20 14"/>
+            <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+          </svg>
         </div>
-        <!-- 引擎徽标：translationConfigured 为 false 时 JS 会加上 demo 类变橙色，提示处于降级模式 -->
-        <div class="engine-badge" id="engineBadge" title="当前翻译引擎">
-            <span class="dot"></span><span id="engineText">检测中…</span>
+        <p class="dz-title">拖拽图片到此处，或点击选择</p>
+        <p class="dz-sub">JPG / PNG / WEBP · Ctrl+V 粘贴截图</p>
+        <div class="dz-file" id="fileInfo" hidden>
+          <b id="fileName"></b><em id="fileSize"></em>
         </div>
-    </header>
+        <div class="dz-actions">
+          <button class="btn primary" id="pickBtn" type="button">选择图片</button>
+          <button class="btn ghost" id="pasteBtn" type="button">粘贴图片</button>
+        </div>
+        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/bmp,image/webp" hidden />
+      </div>
+    </section>
 
-    <main class="layout">
-        <!--
-          左侧面板：步骤 1（上传）与步骤 2（设置）
-        -->
-        <section class="panel control-panel">
-            <h2 class="panel-title"><span class="step">1</span> 上传图片</h2>
+    <section class="card">
+      <div class="card-head">
+        <h2>翻译参数</h2>
+      </div>
+      <div class="controls">
+        <div class="field lang-field">
+          <label for="srcLangSel">图片中的语言</label>
+          <select id="srcLangSel"></select>
+        </div>
+        <div class="field lang-field">
+          <label for="langSel">翻译成</label>
+          <select id="langSel"></select>
+        </div>
+        <div class="actions">
+          <button class="btn primary wide" id="translateBtn" type="button" disabled>开始翻译</button>
+          <button class="btn ghost" id="retryBtn" type="button" disabled>重新翻译</button>
+          <button class="btn ghost" id="downloadBtn" type="button" disabled>下载译文</button>
+          <button class="btn ghost" id="cleanBtn" type="button" disabled>下载底图</button>
+        </div>
+        <div class="param-links">
+          <button class="link-btn" id="clearBtn" type="button" disabled>清空重来</button>
+        </div>
+      </div>
+    </section>
+  </div>
 
-            <!--
-              拖拽上传区域：
-              - tabindex="0" + role="button" 让键盘用户也能聚焦并操作；
-              - 内部包含一个隐藏的 input[type=file]，点击区域时由 JS 触发它；
-              - dragover/dragleave 的高亮样式由 JS 切换 dragover 类实现。
-            -->
-            <div class="drop-zone" id="dropZone" tabindex="0" role="button" aria-label="选择或拖入图片">
-                <div class="drop-icon">
-                    <!-- 纯 SVG 上传图标，避免依赖外部图标库 -->
-                    <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.6">
-                        <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/>
-                        <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" stroke-linecap="round"/>
-                    </svg>
-                </div>
-                <p class="drop-title">拖拽图片到这里，或 <span>点击选择</span></p>
-                <p class="drop-hint">支持 PNG / JPG / BMP / WebP，最大 10MB</p>
-                <!-- accept 限制可选格式；hidden 属性让原生控件不可见，由上面的区域代理点击 -->
-                <input type="file" id="fileInput" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
-            </div>
+  <!-- 中栏：工具条 + 画布 + 状态区 -->
+  <section class="card result-panel">
+    <div class="toolbar">
+      <div class="seg" id="modeSeg" hidden>
+        <button type="button" data-mode="trans" class="active">译文</button>
+        <button type="button" data-mode="orig">原文</button>
+        <button type="button" data-mode="cmp">对比</button>
+      </div>
+      <span class="head-hint" id="editHint" hidden>点击图中文字选中编辑，按住拖动可移动</span>
+    </div>
 
-            <!-- 选中文件后显示的文件名与大小，默认隐藏，由 JS 切换 hidden 类 -->
-            <div class="file-info hidden" id="fileInfo">
-                <span class="file-name" id="fileName"></span>
-                <button class="link-btn" id="clearFile" type="button">移除</button>
-            </div>
+    <div class="error-banner" id="errorBanner" role="alert"></div>
 
-            <h2 class="panel-title second"><span class="step">2</span> 翻译设置</h2>
-            <!--
-              两个下拉框的 <option> 都是空的，页面加载后由 app.js 根据 /api/config 动态填充：
-              - sourceLang：来自后端实际安装的 OCR 模型（可能只有英文）；
-              - targetLang：后端定义的固定目标语言列表。
-            -->
-            <div class="field-grid">
-                <label class="field">
-                    <span>图片中的语言</span>
-                    <select id="sourceLang"></select>
-                </label>
-                <label class="field">
-                    <span>翻译成</span>
-                    <select id="targetLang"></select>
-                </label>
-            </div>
+    <div class="stage-wrap" id="stageWrap">
+      <div class="stage-row" id="stageRow">
+        <div class="stage-col" id="resultCol">
+          <p class="stage-label" id="resultLabel" hidden>译文</p>
+          <div class="stage" id="stage">
+            <img id="baseImg" alt="翻译结果" draggable="false" />
+            <div id="layerOverlay" hidden></div>
+          </div>
+        </div>
+        <div class="stage-col" id="origCol" hidden>
+          <p class="stage-label">原图</p>
+          <div class="stage">
+            <img id="origImg" alt="原图" draggable="false" />
+          </div>
+        </div>
+      </div>
+      <div class="loading" id="loading" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span id="loadingText">识别与翻译中…</span></div>
+    </div>
 
-            <!-- 未选择图片前 disabled，由 JS 在 setFile() 中启用 -->
-            <button class="primary-btn" id="translateBtn" type="button" disabled>
-                <span id="btnText">开始翻译</span>
-            </button>
+    <div class="empty" id="emptyState">
+      <div>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 15l4-4 3 3 3-4 5 5"/><circle cx="8" cy="9" r="1.4"/>
+        </svg>
+        <div>上传或粘贴图片后，这里会展示保留原版排版的译文</div>
+      </div>
+    </div>
 
-            <!-- 任务模式进度条 + 取消按钮：仅 jobs.enabled 且任务运行中显示（P1-06） -->
-            <div class="progress hidden" id="progressBar"><div class="progress-fill" id="progressFill"></div></div>
-            <button class="cancel-btn hidden" id="cancelBtn" type="button">取消任务</button>
+    <div class="meta" id="meta" hidden></div>
+  </section>
 
-            <!-- 状态提示条：info/success/error 三种样式，由 showStatus() 控制 -->
-            <div class="status hidden" id="status"></div>
-            <!-- 引擎降级 / 复核提示条：后端 message 非「翻译完成」或有 warnings 时显示 -->
-            <div class="engine-note hidden" id="engineNote"></div>
-        </section>
+  <!-- 右栏：文字图层编辑面板（翻译完成后出现；选中图中文字后展开表单） -->
+  <div class="col col-right" id="colRight">
+    <div class="card editor" id="editor" hidden>
+      <div class="editor-head">
+        <b id="edTitle">文字图层</b>
+        <button class="ed-close" id="edClose" type="button" aria-label="关闭面板">×</button>
+      </div>
+      <span class="ed-hint">点击图中文字选中，拖动可移动；修改后自动重新生成</span>
+      <label class="ed-label">原文</label>
+      <div class="ed-orig" id="edOrig"></div>
+      <label class="ed-label" for="edText">译文内容</label>
+      <textarea class="f-input ed-text" id="edText" rows="2" spellcheck="false"></textarea>
+      <div class="ed-row">
+        <label class="ed-field"><span>字号</span><input type="number" id="edSize" min="6" max="500" step="1" /></label>
+      </div>
+      <div class="ed-row">
+        <label class="ed-field"><span>颜色</span><input type="color" id="edColor" /></label>
+        <label class="ed-field"><span>对齐</span>
+          <select id="edAlign">
+            <option value="LEFT">左对齐</option>
+            <option value="CENTER">居中</option>
+            <option value="RIGHT">右对齐</option>
+          </select>
+        </label>
+      </div>
+      <div class="ed-row">
+        <label class="ed-check"><input type="checkbox" id="edVisible" /> 显示该文字</label>
+      </div>
+      <button class="btn primary wide ed-apply" id="edApplyBtn" type="button">应用并重新生成</button>
+      <div class="ed-actions">
+        <button class="btn ghost" id="edReset" type="button">恢复自动排版</button>
+        <button class="btn danger" id="edDelete" type="button" title="隐藏当前文字（该区域将保持已擦除的底图）">隐藏文本框</button>
+      </div>
+    </div>
+    <div class="card ed-ph">
+      <b>文字图层</b>
+      翻译完成后，点击图中文字即可在此编辑内容、字号、颜色与位置。
+    </div>
+  </div>
+</main>
 
-        <!--
-          右侧面板：步骤 3（结果预览与下载）
-        -->
-        <section class="panel result-panel">
-            <h2 class="panel-title"><span class="step">3</span> 翻译结果</h2>
-            <div class="compare">
-                <!-- 原图预览区：内容由 JS 用 URL.createObjectURL 生成的 <img> 填充 -->
-                <div class="preview-box">
-                    <div class="preview-label">原图</div>
-                    <div class="preview-canvas" id="originalBox">
-                        <p class="placeholder">尚未上传图片</p>
-                    </div>
-                </div>
-                <!-- 译文预览区 + 下载按钮（翻译成功后才启用） -->
-                <div class="preview-box">
-                    <div class="preview-label">
-                        译文
-                        <button class="download-btn" id="downloadBtn" type="button" disabled>下载图片</button>
-                    </div>
-                    <div class="preview-canvas" id="resultBox">
-                        <p class="placeholder">翻译后显示在这里</p>
-                    </div>
-                </div>
-            </div>
+<footer class="foot">
+  <div>AI 图片翻译 · 译文由 AI 生成，请自行校对关键信息</div>
+  <div class="beian"><a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">湘ICP备2026052228号</a></div>
+</footer>
 
-            <!-- 逐行翻译明细：无识别结果时整体隐藏，由 renderLines() 控制 -->
-            <div class="texts-section hidden" id="textsSection">
-                <h3 class="texts-title">识别与翻译明细 <span id="lineCount"></span></h3>
-                <div class="text-list" id="textList"></div>
-            </div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-            <!--
-              译文编辑区：后端返回的图不是烧死的像素，而是「擦除后的底图 + 带坐标的文本块」。
-              这里按块列出译文与字号，改完点「应用并重新生成」，服务端在底图上重画。
-            -->
-            <div class="editor-section hidden" id="editorSection">
-                <h3 class="texts-title">译文编辑 <span id="editorCount"></span></h3>
-                <p class="editor-hint">改词或调字号后点「应用并重新生成」，图片会按新文字重画；清空译文则让该处留白。字号超出框能容纳的大小时会自动适配。</p>
-                <div class="editor-list" id="editorList"></div>
-                <button class="primary-btn" id="applyEditBtn" type="button">应用并重新生成</button>
-            </div>
-        </section>
-    </main>
+<script>
+/* 主题切换按钮：深 / 浅互换并持久化到 localStorage */
+(function(){
+  var btn = document.getElementById('themeToggle');
+  if (!btn) return;
+  btn.addEventListener('click', function(){
+    var root = document.documentElement;
+    var next = root.dataset.theme === 'light' ? 'dark' : 'light';
+    root.dataset.theme = next;
+    try{ localStorage.setItem('qtwl-theme', next); }catch(e){}
+  });
+})();
+</script>
 
-    <footer>Spring Boot 图片翻译网站 · OCR 由 PP-OCRv6（ONNX，多尺度）提供 · 翻译引擎可配置为任意 OpenAI 兼容接口</footer>
-</div>
-<!-- 脚本放在 body 末尾，保证执行时上面的 DOM 元素已全部解析完成 -->
-<script src="/js/app.js"></script>
+<script>
+(function(){
+'use strict';
+
+/* ============================================================
+ * 后端：Spring Boot image-translator
+ *   GET  /api/config                       语言列表 / 引擎 / 任务开关
+ *   POST /api/translate                    同步翻译（multipart）
+ *   POST /api/jobs  GET /api/jobs/{id}     异步任务模式（jobs.enabled）
+ *   GET  /api/edits/{id}[/base]            可编辑会话（底图 + 文本块）
+ *   POST /api/edits/{id}/render            提交补丁重绘（text/size/x/y/color/align/visible）
+ * 状态机：IDLE → READY → RUNNING → DONE / EMPTY / ERROR
+ * ============================================================ */
+
+var $ = function(id){ return document.getElementById(id); };
+
+var State = { IDLE:'IDLE', READY:'READY', RUNNING:'RUNNING', DONE:'DONE', EMPTY:'EMPTY', ERROR:'ERROR' };
+var TRANSITIONS = {
+  IDLE:   ['READY'],
+  READY:  ['RUNNING','IDLE'],
+  RUNNING:['DONE','EMPTY','ERROR','IDLE'],
+  DONE:   ['READY','RUNNING','IDLE'],
+  EMPTY:  ['READY','RUNNING','IDLE'],
+  ERROR:  ['READY','RUNNING','IDLE']
+};
+
+var els = {
+  enginePill:$('enginePill'), engineText:$('engineText'),
+  dropzone:$('dropzone'), fileInput:$('fileInput'), pickBtn:$('pickBtn'), pasteBtn:$('pasteBtn'),
+  fileInfo:$('fileInfo'), fileName:$('fileName'), fileSize:$('fileSize'),
+  srcLangSel:$('srcLangSel'), langSel:$('langSel'),
+  translateBtn:$('translateBtn'), retryBtn:$('retryBtn'),
+  downloadBtn:$('downloadBtn'), cleanBtn:$('cleanBtn'), clearBtn:$('clearBtn'),
+  modeSeg:$('modeSeg'), editHint:$('editHint'),
+  errorBanner:$('errorBanner'),
+  stageWrap:$('stageWrap'), stageRow:$('stageRow'), stage:$('stage'),
+  baseImg:$('baseImg'), origCol:$('origCol'), origImg:$('origImg'),
+  resultCol:$('resultCol'), resultLabel:$('resultLabel'),
+  layerOverlay:$('layerOverlay'),
+  loading:$('loading'), loadingText:$('loadingText'),
+  emptyState:$('emptyState'), meta:$('meta'), colRight:$('colRight'),
+  editor:$('editor'), edTitle:$('edTitle'), edClose:$('edClose'), edOrig:$('edOrig'),
+  edText:$('edText'), edSize:$('edSize'), edColor:$('edColor'),
+  edAlign:$('edAlign'), edVisible:$('edVisible'),
+  edApplyBtn:$('edApplyBtn'), edReset:$('edReset'), edDelete:$('edDelete'),
+  toast:$('toast')
+};
+
+var STAGE_LABELS = {
+  DECODE:'解码图片', LAYOUT:'识别图片文字', TRANSLATE:'翻译文本',
+  INPAINT:'擦除原文', RENDER:'排版绘制', ENCODE:'生成结果'
+};
+
+var state = {
+  phase:State.IDLE,
+  config:null,
+  file:null, fileUrl:null,
+  result:null,        // 最近一次翻译响应（含 edit）
+  jobId:null, pollTimer:null,
+  editId:null,
+  imgW:0, imgH:0,     // 原图尺寸（来自 edit 会话；覆盖层坐标换算基准）
+  blocks:[],          // 本地工作副本（可编辑块）
+  serverBlocks:[],    // 服务端最近确认的块（「恢复自动排版」的回退基准）
+  selectedId:null,
+  viewMode:'trans',
+  applyTimer:null, applyQueued:false,
+  applying:false,
+  dirtyIds:{}
+};
+
+/* ---------------- 基础工具 ---------------- */
+
+function transition(to){
+  var allowed = TRANSITIONS[state.phase] || [];
+  if (allowed.indexOf(to) < 0) { console.warn('非法状态迁移：' + state.phase + ' → ' + to); return false; }
+  state.phase = to;
+  apply();
+  return true;
+}
+
+function apply(){
+  var p = state.phase, hasFile = !!state.file;
+  els.translateBtn.disabled = (p === State.RUNNING) || !hasFile;
+  els.retryBtn.disabled = (p === State.RUNNING) || !state.result;
+  els.clearBtn.disabled = !hasFile && !state.result;
+  els.downloadBtn.disabled = !(p === State.DONE && state.result);
+  els.cleanBtn.disabled = !state.editId;
+  els.modeSeg.hidden = !(p === State.DONE && state.result);
+  refreshMode();
+}
+
+function refreshMode(){
+  // 文字图层右栏：翻译完成后才出现；上传前 / 翻译中 / 失败时整栏隐藏
+  els.colRight.style.display = (state.phase === State.DONE || !els.editor.hidden) ? '' : 'none';
+  var mode = state.viewMode;
+  var hasResult = !!state.result && state.phase === State.DONE;
+  // 上传预览：已选图且未出结果（就绪 / 翻译中 / 失败）时，中栏直接展示原图
+  var hasPreview = !hasResult && !!state.file && !!state.fileUrl
+    && (state.phase === State.READY || state.phase === State.RUNNING || state.phase === State.ERROR);
+  var showStage = hasResult || hasPreview;
+  // 注意：CSS 里 .stage-wrap 默认 display:none，置 '' 会回退到 none，必须显式给 'block'
+  els.stageWrap.style.display = showStage ? 'block' : 'none';
+  els.emptyState.hidden = showStage;
+  // 预览态画布自适应可视区（object-fit:contain）；出结果后恢复原尺寸逻辑
+  els.stage.classList.toggle('fit', hasPreview);
+  if (!showStage) return;
+  if (hasPreview){
+    els.stageRow.classList.remove('cmp');
+    els.origCol.hidden = true;
+    els.resultLabel.hidden = true;
+    els.layerOverlay.hidden = true;
+    els.editHint.hidden = true;
+    if (els.baseImg.dataset.kind !== 'preview') setImgSrc(els.baseImg, state.fileUrl, 'preview');
+    return;
+  }
+  els.stageRow.classList.toggle('cmp', mode === 'cmp');
+  els.origCol.hidden = (mode !== 'cmp');
+  els.resultLabel.hidden = (mode !== 'cmp');
+  // 原文模式：主画布切换为上传的原图；译文/对比模式：切回结果图
+  if (mode === 'orig'){
+    if (els.baseImg.dataset.kind !== 'origview') setImgSrc(els.baseImg, state.fileUrl, 'origview');
+  } else if (els.baseImg.dataset.kind !== 'result' && state.result){
+    setImgSrc(els.baseImg, state.result.image || '', 'result');
+  }
+  // 原文 / 对比模式不显示编辑层（编辑只在译文视图）
+  var editable = (mode === 'trans') && !!state.editId;
+  els.layerOverlay.hidden = !editable;
+  els.editHint.hidden = !editable;
+  if ((mode === 'orig' || mode === 'cmp') && state.fileUrl){
+    if (els.origImg.dataset.kind !== 'orig') setImgSrc(els.origImg, state.fileUrl, 'orig');
+  }
+}
+
+function setImgSrc(img, url, kind){
+  img.dataset.kind = kind || '';
+  img.src = url || '';
+}
+
+function showError(msg){
+  els.errorBanner.textContent = msg;
+  els.errorBanner.classList.add('show');
+}
+function hideError(){ els.errorBanner.classList.remove('show'); }
+
+var toastTimer = null;
+function toast(msg){
+  els.toast.textContent = msg;
+  els.toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function(){ els.toast.classList.remove('show'); }, 2600);
+}
+
+function setLoading(on, text){
+  els.loading.hidden = !on;
+  if (text) els.loadingText.textContent = text;
+}
+
+function formatSize(bytes){
+  return bytes > 1024*1024 ? (bytes/1024/1024).toFixed(1)+' MB'
+       : Math.max(1, Math.round(bytes/1024)) + ' KB';
+}
+
+function defaultName(ext){
+  var lang = els.langSel.value || 'zh-CN';
+  var base = state.file ? state.file.name.replace(/\.[^.]+$/, '') : 'translated';
+  return (base + '-' + lang + '.' + ext).replace(/[\\/:*?"<>|]/g, '_');
+}
+
+function triggerDownload(blob, filename){
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+}
+
+function safeFetch(url, opts){
+  return fetch(url, opts).catch(function(){
+    throw new Error('网络连接失败，请确认服务已启动后重试');
+  });
+}
+function friendlyError(data, status){
+  return new Error((data && data.error) ? data.error : '请求失败（HTTP ' + status + '）');
+}
+
+/* ---------------- 配置加载 ---------------- */
+
+function optionEl(value, label){
+  var o = document.createElement('option');
+  o.value = value; o.textContent = label;
+  return o;
+}
+
+function loadConfig(){
+  safeFetch('/api/config').then(function(r){
+    if (!r.ok) throw new Error('配置接口返回 ' + r.status);
+    return r.json();
+  }).then(function(config){
+    state.config = config;
+    els.srcLangSel.innerHTML = '';
+    (config.sourceLanguages || []).forEach(function(l){
+      els.srcLangSel.appendChild(optionEl(l.code, l.label));
+    });
+    if (!els.srcLangSel.options.length){
+      els.srcLangSel.appendChild(optionEl('auto', '自动检测'));
+      els.srcLangSel.appendChild(optionEl('eng', 'English（英文）'));
+    }
+    els.srcLangSel.value = 'auto';
+    els.langSel.innerHTML = '';
+    (config.targetLanguages || []).forEach(function(l){
+      els.langSel.appendChild(optionEl(l.code, l.label));
+    });
+    els.langSel.value = 'zh-CN';
+    els.engineText.textContent = config.translationEngine || '未知引擎';
+    els.enginePill.classList.toggle('demo', !config.translationConfigured);
+  }).catch(function(e){
+    els.engineText.textContent = '服务不可用';
+    showError('无法加载服务配置，请确认后端已启动：' + e.message);
+  });
+}
+
+/* ---------------- 文件选择 / 粘贴 / 拖放 ---------------- */
+
+els.dropzone.addEventListener('click', function(e){
+  if (e.target === els.pickBtn || e.target === els.pasteBtn) return;
+  els.fileInput.click();
+});
+els.dropzone.addEventListener('keydown', function(e){
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els.fileInput.click(); }
+});
+els.pickBtn.addEventListener('click', function(e){ e.stopPropagation(); els.fileInput.click(); });
+els.fileInput.addEventListener('change', function(e){
+  if (e.target.files && e.target.files[0]) setFile(e.target.files[0]);
+});
+['dragenter','dragover'].forEach(function(t){
+  els.dropzone.addEventListener(t, function(e){ e.preventDefault(); els.dropzone.classList.add('drag'); });
+});
+['dragleave','drop'].forEach(function(t){
+  els.dropzone.addEventListener(t, function(e){ e.preventDefault(); els.dropzone.classList.remove('drag'); });
+});
+els.dropzone.addEventListener('drop', function(e){
+  var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) setFile(f);
+});
+els.pasteBtn.addEventListener('click', function(e){
+  e.stopPropagation();
+  navigator.clipboard.read().then(function(items){
+    for (var i = 0; i < items.length; i++){
+      var types = items[i].types || [];
+      for (var j = 0; j < types.length; j++){
+        if (types[j].indexOf('image') === 0){
+          return items[i].getType(types[j]).then(setFile);
+        }
+      }
+    }
+    toast('剪贴板里没有图片');
+  }).catch(function(){ toast('无法读取剪贴板，请直接 Ctrl+V 粘贴'); });
+});
+document.addEventListener('paste', function(e){
+  var items = e.clipboardData && e.clipboardData.items;
+  if (!items) return;
+  for (var i = 0; i < items.length; i++){
+    if (items[i].type.indexOf('image') === 0){
+      var f = items[i].getAsFile();
+      if (f){ setFile(f); e.preventDefault(); }
+      return;
+    }
+  }
+});
+
+function setFile(file){
+  if (!file) { toast('剪贴板里没有图片'); return; }
+  if (!file.type || file.type.indexOf('image/') !== 0){
+    showError('请选择图片文件（PNG / JPG / BMP / WebP）'); return;
+  }
+  if (file.size > 10 * 1024 * 1024){
+    showError('图片超过 10MB，请压缩后再上传'); return;
+  }
+  state.file = file;
+  if (state.fileUrl) URL.revokeObjectURL(state.fileUrl);
+  state.fileUrl = URL.createObjectURL(file);
+  els.fileName.textContent = file.name || '剪贴板图片';
+  els.fileSize.textContent = formatSize(file.size);
+  els.fileInfo.hidden = false;
+  resetResult();
+  hideError();
+  transition(State.READY);
+}
+
+function resetResult(){
+  stopPolling();
+  state.result = null;
+  state.jobId = null;
+  state.editId = null;
+  state.blocks = [];
+  state.serverBlocks = [];
+  state.selectedId = null;
+  state.dirtyIds = {};
+  state.viewMode = 'trans';
+  setModeButtons('trans');
+  setImgSrc(els.baseImg, '', '');
+  setImgSrc(els.origImg, '', '');
+  els.layerOverlay.hidden = true;
+  els.layerOverlay.innerHTML = '';
+  els.meta.hidden = true;
+  els.editor.hidden = true;
+  hideError();
+  refreshMode();
+}
+
+els.clearBtn.addEventListener('click', function(){
+  state.file = null;
+  if (state.fileUrl) { URL.revokeObjectURL(state.fileUrl); state.fileUrl = null; }
+  els.fileInput.value = '';
+  els.fileInfo.hidden = true;
+  resetResult();
+  transition(State.IDLE);
+});
+
+/* ---------------- 翻译 ---------------- */
+
+els.translateBtn.addEventListener('click', translate);
+els.retryBtn.addEventListener('click', translate);
+
+function translate(){
+  if (!state.file || state.phase === State.RUNNING) return;
+  transition(State.RUNNING);
+  hideError();
+  setLoading(true, '提交任务…');
+  var form = new FormData();
+  form.append('image', state.file);
+  form.append('sourceLang', els.srcLangSel.value);
+  form.append('targetLang', els.langSel.value);
+  if (state.config && state.config.jobsEnabled) startJob(form);
+  else translateSync(form);
+}
+
+function translateSync(form){
+  safeFetch('/api/translate', { method:'POST', body:form }).then(function(r){
+    return r.json().then(function(data){ return { ok:r.ok, status:r.status, data:data }; });
+  }).then(function(res){
+    if (!res.ok) throw friendlyError(res.data, res.status);
+    finishSuccess(res.data);
+  }).catch(function(e){
+    fail(e.message || '翻译失败');
+  });
+}
+
+function startJob(form){
+  safeFetch('/api/jobs', { method:'POST', body:form }).then(function(r){
+    return r.json().then(function(data){ return { ok:r.ok, status:r.status, data:data }; });
+  }).then(function(res){
+    if (!res.ok) throw friendlyError(res.data, res.status);
+    state.jobId = res.data.jobId;
+    state.pollTimer = setInterval(pollJob, 1000);
+  }).catch(function(e){ fail(e.message || '提交任务失败'); });
+}
+
+function pollJob(){
+  if (!state.jobId) return;
+  safeFetch('/api/jobs/' + state.jobId).then(function(r){ return r.json(); }).then(function(d){
+    var label = STAGE_LABELS[d.stage] || d.stage || '';
+    setLoading(true, '正在处理：' + label + '（' + (d.progress || 0) + '%）');
+    if (d.status === 'DONE'){
+      stopPolling();
+      safeFetch('/api/jobs/' + state.jobId + '/result').then(function(r){
+        if (!r.ok) throw new Error('获取结果失败（HTTP ' + r.status + '）');
+        return r.json();
+      }).then(finishSuccess).catch(function(e){ fail(e.message); });
+    } else if (d.status === 'FAILED'){
+      stopPolling(); fail(d.error || '服务异常，请稍后重试');
+    } else if (d.status === 'CANCELLED'){
+      stopPolling(); fail('任务已取消');
+    }
+  }).catch(function(e){ stopPolling(); fail('查询任务状态失败：' + e.message); });
+}
+
+function stopPolling(){
+  if (state.pollTimer){ clearInterval(state.pollTimer); state.pollTimer = null; }
+}
+
+function fail(msg){
+  transition(State.ERROR);
+  setLoading(false);
+  showError('翻译失败：' + msg);
+}
+
+function finishSuccess(data){
+  state.result = data;
+  state.jobId = null;
+  setLoading(false);
+  setImgSrc(els.baseImg, data.image || '', 'result');
+
+  // 可编辑会话：底图 + 文本块；没有块时（如同语种）隐藏编辑能力
+  var edit = data.edit;
+  if (edit && edit.blocks && edit.blocks.length){
+    state.editId = edit.editId;
+    state.imgW = edit.width || 0;
+    state.imgH = edit.height || 0;
+    state.blocks = edit.blocks.map(function(b){ return Object.assign({}, b); });
+    state.serverBlocks = state.blocks.map(function(b){ return Object.assign({}, b); });
+    state.dirtyIds = {};
+    state.selectedId = null;
+  } else {
+    state.editId = null;
+    state.blocks = []; state.serverBlocks = [];
+  }
+  // 尺寸兜底：edit 缺失时用结果图自身尺寸（覆盖层虽不可编辑，钳制逻辑仍需真实宽高）
+  if (!state.imgW){
+    var done = function(){ state.imgW = els.baseImg.naturalWidth || 0; state.imgH = els.baseImg.naturalHeight || 0; };
+    if (els.baseImg.complete) done();
+    else els.baseImg.addEventListener('load', done, { once:true });
+  }
+
+  // 状态 chips：引擎 · 语言 · 行数 · 耗时
+  var bits = [];
+  if (data.engine) bits.push('引擎 ' + data.engine);
+  if (data.sourceLang && data.targetLang) bits.push(data.sourceLang + ' → ' + data.targetLang);
+  if (data.detectedLanguage) bits.push('检测：' + data.detectedLanguage);
+  bits.push((data.lines || []).length + ' 行');
+  if (data.timings){
+    var total = 0;
+    for (var k in data.timings) total += data.timings[k];
+    if (total > 0) bits.push('耗时 ' + (total/1000).toFixed(1) + 's');
+  }
+  if (data.needsReview && (data.warnings || []).length) bits.push(data.warnings.length + ' 处需复核');
+  if (data.damage && (data.damage.issues || []).length){
+    bits.push((data.damage.damaged ? '画面损伤 ' : '轻微提示 ') + data.damage.issues.length + ' 处');
+  }
+  els.meta.textContent = bits.join(' · ');
+  els.meta.hidden = false;
+  if (data.damage && (data.damage.issues || []).length){
+    els.meta.title = data.damage.issues.map(function(i){
+      return i.label + '（' + i.x + ',' + i.y + ' ' + i.width + '×' + i.height + '）：' + i.detail;
+    }).join('\n');
+  } else {
+    els.meta.removeAttribute('title');
+  }
+
+  if (state.editId){
+    renderOverlay();
+  } else {
+    els.layerOverlay.hidden = true;
+    els.layerOverlay.innerHTML = '';
+    els.editor.hidden = true;
+  }
+
+  if ((data.lines || []).length === 0){
+    transition(State.EMPTY);
+    toast('未识别到文字，请尝试更清晰的图片或调整语言设置');
+    return;
+  }
+  transition(State.DONE);
+  if (data.message && data.message !== '翻译完成'){
+    toast(data.message);
+  } else {
+    toast('翻译完成，点击图中文字可直接编辑');
+  }
+}
+
+/* ---------------- 视图模式（译文 / 原文 / 对比） ---------------- */
+
+els.modeSeg.addEventListener('click', function(e){
+  var btn = e.target.closest('button[data-mode]');
+  if (!btn) return;
+  setModeButtons(btn.dataset.mode);
+  refreshMode();
+});
+function setModeButtons(mode){
+  state.viewMode = mode;
+  els.modeSeg.querySelectorAll('button[data-mode]').forEach(function(b){
+    b.classList.toggle('active', b.dataset.mode === mode);
+  });
+}
+
+/* ---------------- 文字图层：渲染 / 选中 / 拖拽 ---------------- */
+
+function pctStr(v, total){ return (v / total * 100) + '%'; }
+
+function overlayScale(){
+  return (state.editId && state.result && state.imgW > 0 && els.baseImg.clientWidth > 0)
+    ? els.baseImg.clientWidth / state.imgW : 0;
+}
+
+function alignCss(align){
+  return { CENTER:'center', RIGHT:'flex-end' }[String(align || '').toUpperCase()] || 'flex-start';
+}
+
+function colorHex(rgb){
+  return '#' + ((rgb || 0x1c2333) & 0xFFFFFF).toString(16).padStart(6, '0');
+}
+
+function findBlock(id){
+  for (var i = 0; i < state.blocks.length; i++) if (state.blocks[i].id === id) return state.blocks[i];
+  return null;
+}
+
+function renderOverlay(){
+  els.layerOverlay.innerHTML = '';
+  if (!state.editId) { els.layerOverlay.hidden = true; return; }
+  els.layerOverlay.hidden = state.viewMode !== 'trans';
+  state.blocks.forEach(function(b){
+    els.layerOverlay.appendChild(layerEl(b));
+  });
+  layoutLayers();
+}
+
+function layerEl(b){
+  var el = document.createElement('div');
+  el.className = 'layer' + (b.id === state.selectedId ? ' sel' : '') + (b.visible === false ? ' off' : '');
+  el.dataset.blockId = b.id;
+  positionLayer(el, b);
+  el.style.setProperty('--lay-color', colorHex(b.colorRgb));
+  el.style.setProperty('--lay-align', alignCss(b.align));
+  el.style.setProperty('--lay-rot', (b.rotation || 0) + 'deg');
+  var span = document.createElement('span');
+  span.className = 'lay-text';
+  span.textContent = b.text || '（空）';
+  el.appendChild(span);
+  // 四角等比缩放 + 四边自由缩放热区 + 顶部旋转手柄：仅选中块显示（CSS 控制），方框只显示虚线
+  ['nw', 'ne', 'se', 'sw', 'n', 'e', 's', 'w'].forEach(function(d){
+    var hEl = document.createElement('span');
+    hEl.className = 'h h-' + d + (d.length === 2 ? ' h-c' : '');
+    hEl.dataset.h = d;
+    el.appendChild(hEl);
+  });
+  var rt = document.createElement('span');
+  rt.className = 'h-rotate';
+  el.appendChild(rt);
+  return el;
+}
+
+function positionLayer(el, b){
+  el.style.left = pctStr(b.x, state.imgW);
+  el.style.top = pctStr(b.y, state.imgH);
+  el.style.width = pctStr(b.width, state.imgW);
+  el.style.height = pctStr(b.height, state.imgH);
+}
+
+function layoutLayers(){
+  var scale = overlayScale();
+  if (!scale) return;
+  els.layerOverlay.querySelectorAll('.layer').forEach(function(el){
+    var b = findBlock(el.dataset.blockId);
+    if (b) el.style.fontSize = Math.max(8, (b.fontSize || 12) * scale) + 'px';
+  });
+}
+
+els.baseImg.addEventListener('load', layoutLayers);
+window.addEventListener('resize', layoutLayers);
+
+/* 点击 / 拖拽：≤4px 位移判为「点击选中」，超过判为拖拽；支持移动 / 四边缩放 / 旋转 */
+var dragCtx = null;
+
+function blockCenter(el){
+  var r = el.getBoundingClientRect();
+  return { x:r.left + r.width/2, y:r.top + r.height/2 };
+}
+function normDeg(v){ return ((v % 360) + 540) % 360 - 180; }
+
+els.layerOverlay.addEventListener('pointerdown', function(e){
+  var el = e.target.closest('.layer');
+  var scale = overlayScale();
+  if (!el || !scale) return;
+  var b = findBlock(el.dataset.blockId);
+  if (!b) return;
+  // 热区优先：四角 = 等比缩放，四条边 = 自由缩放，顶部圆点 = 旋转，其余 = 移动。
+  // 但热区只属于选中的块：若指针处还压着另一个块，优先响应该块（点它就是选它/拖它），
+  // 避免选中块的手柄热区「吃掉」相邻文本框的点击。
+  var hEl = e.target.closest('.h');
+  var rotEl = hEl ? null : e.target.closest('.h-rotate');
+  if (hEl && document.elementsFromPoint){
+    var stack = document.elementsFromPoint(e.clientX, e.clientY);
+    for (var i = 0; i < stack.length; i++){
+      var t = stack[i];
+      if (t.classList && t.classList.contains('layer') && t.dataset.blockId !== state.selectedId){
+        hEl = null;
+        rotEl = null;
+        el = t;
+        b = findBlock(t.dataset.blockId);
+        if (!b) return;
+        break;
+      }
+    }
+  }
+  var mode = hEl ? 'resize' : (rotEl ? 'rotate' : 'move');
+  var center = blockCenter(el);
+  dragCtx = {
+    el:el, b:b, scale:scale, mode:mode,
+    dir:hEl ? hEl.dataset.h : '',
+    center:center,
+    oRect:els.layerOverlay.getBoundingClientRect(),
+    startAngle:Math.atan2(e.clientY - center.y, e.clientX - center.x),
+    startX:e.clientX, startY:e.clientY,
+    b0:{ x:b.x, y:b.y, width:b.width, height:b.height,
+         fontSize:b.fontSize || 12, rotation:b.rotation || 0 },
+    moved:false
+  };
+  el.classList.add('sel', 'dragging');
+  els.layerOverlay.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+
+function clampPos(v, max){ return Math.min(Math.max(v, 0), Math.max(0, max)); }
+
+els.layerOverlay.addEventListener('pointermove', function(e){
+  if (!dragCtx) return;
+  var b = dragCtx.b;
+  if (dragCtx.mode === 'move'){
+    if (Math.abs(e.clientX - dragCtx.startX) > 4 || Math.abs(e.clientY - dragCtx.startY) > 4){
+      dragCtx.moved = true;
+    }
+    if (!dragCtx.moved) return;
+    // 显示像素位移 → 原图坐标位移
+    b.x = clampPos(dragCtx.b0.x + (e.clientX - dragCtx.startX) / dragCtx.scale, state.imgW - b.width);
+    b.y = clampPos(dragCtx.b0.y + (e.clientY - dragCtx.startY) / dragCtx.scale, state.imgH - b.height);
+    positionLayer(dragCtx.el, b);
+    return;
+  }
+  dragCtx.moved = true;
+  if (dragCtx.mode === 'resize'){
+    var dir = dragCtx.dir;
+    var dx = (e.clientX - dragCtx.startX) / dragCtx.scale;
+    var dy = (e.clientY - dragCtx.startY) / dragCtx.scale;
+    if (dir === 'nw' || dir === 'ne' || dir === 'se' || dir === 'sw'){
+      // 四角：等比缩放，对角锚定不动，框与字号同步缩放
+      var b0 = dragCtx.b0;
+      var ax = (dir === 'nw' || dir === 'sw') ? b0.x + b0.width : b0.x;
+      var ay = (dir === 'nw' || dir === 'ne') ? b0.y + b0.height : b0.y;
+      var axD = dragCtx.oRect.left + ax * dragCtx.scale;
+      var ayD = dragCtx.oRect.top + ay * dragCtx.scale;
+      var d0 = Math.max(4, Math.hypot(dragCtx.startX - axD, dragCtx.startY - ayD));
+      var s = Math.min(20, Math.max(0.05,
+        Math.hypot(e.clientX - axD, e.clientY - ayD) / d0));
+      var nw = Math.max(8, Math.min(state.imgW, Math.round(b0.width * s)));
+      var nh = Math.max(6, Math.min(state.imgH, Math.round(b0.height * s)));
+      b.fontSize = Math.max(4, Math.min(800, b0.fontSize * s));
+      b.x = clampPos(dir === 'ne' || dir === 'se' ? ax : ax - nw, state.imgW - nw);
+      b.y = clampPos(dir === 'sw' || dir === 'se' ? ay : ay - nh, state.imgH - nh);
+      b.width = nw; b.height = nh;
+      positionLayer(dragCtx.el, b);
+      dragCtx.el.style.fontSize = Math.max(8, b.fontSize * dragCtx.scale) + 'px';
+      return;
+    }
+    // 四条边：自由缩放，拖哪条边只改那一维（对边锚定），字号不变
+    var nx = dragCtx.b0.x, ny = dragCtx.b0.y;
+    var nw2 = dragCtx.b0.width, nh2 = dragCtx.b0.height;
+    if (dir === 'e'){
+      nw2 = Math.round(nw2 + dx);
+    } else if (dir === 'w'){
+      nw2 = Math.round(nw2 - dx); nx = Math.round(nx + dx);
+    } else if (dir === 's'){
+      nh2 = Math.round(nh2 + dy);
+    } else {   // n
+      nh2 = Math.round(nh2 - dy); ny = Math.round(ny + dy);
+    }
+    nw2 = Math.max(8, Math.min(state.imgW, nw2));
+    nh2 = Math.max(6, Math.min(state.imgH, nh2));
+    b.x = clampPos(nx, state.imgW - nw2);
+    b.y = clampPos(ny, state.imgH - nh2);
+    b.width = nw2; b.height = nh2;
+    positionLayer(dragCtx.el, b);
+    return;
+  }
+  // rotate：绕块中心，按指针角度增量旋转；按住 Shift 吸附 15°
+  var ang = Math.atan2(e.clientY - dragCtx.center.y, e.clientX - dragCtx.center.x);
+  var rot = dragCtx.b0.rotation + (ang - dragCtx.startAngle) * 180 / Math.PI;
+  if (e.shiftKey) rot = Math.round(rot / 15) * 15;
+  b.rotation = normDeg(rot);
+  dragCtx.el.style.setProperty('--lay-rot', b.rotation + 'deg');
+});
+
+function endDrag(e){
+  if (!dragCtx) return;
+  var moved = dragCtx.moved;
+  var b = dragCtx.b;
+  dragCtx.el.classList.remove('sel', 'dragging');
+  dragCtx = null;
+  if (moved){
+    markDirty(b.id);
+    scheduleApply();
+  } else if (!e || e.type === 'pointerup'){
+    selectBlock(b.id, true);
+  }
+}
+els.layerOverlay.addEventListener('pointerup', endDrag);
+els.layerOverlay.addEventListener('pointercancel', endDrag);
+
+function selectBlock(id, fillPanel){
+  state.selectedId = id;
+  els.layerOverlay.querySelectorAll('.layer').forEach(function(el){
+    el.classList.toggle('sel', el.dataset.blockId === id);
+  });
+  var b = findBlock(id);
+  if (!b){ els.editor.hidden = true; return; }
+  // 先显示面板再聚焦：隐藏元素 focus() 不生效
+  els.editor.hidden = false;
+  if (fillPanel){
+    fillEditor(b);
+    els.edText.focus();   // 点图上文字直接进入改词状态
+  }
+}
+
+function fillEditor(b){
+  els.edTitle.textContent = '文字图层 · ' + b.id;
+  els.edOrig.textContent = b.original || '';
+  els.edText.value = b.text || '';
+  els.edSize.value = Math.round(b.fontSize || 12);
+  els.edColor.value = colorHex(b.colorRgb);
+  els.edAlign.value = String(b.align || 'LEFT').toUpperCase();
+  els.edVisible.checked = b.visible !== false;
+}
+
+els.edClose.addEventListener('click', function(){
+  els.editor.hidden = true;
+  state.selectedId = null;
+  els.layerOverlay.querySelectorAll('.layer.sel').forEach(function(el){ el.classList.remove('sel'); });
+});
+
+/* 面板改动：更新本地块 + 覆盖层（所见即所得），防抖 600ms 后自动提交重绘 */
+function panelChanged(){
+  var b = findBlock(state.selectedId);
+  if (!b) return;
+  b.text = els.edText.value;
+  var size = parseFloat(els.edSize.value);
+  if (Number.isFinite(size)) b.fontSize = Math.max(1, size);
+  b.colorRgb = parseInt(els.edColor.value.slice(1), 16) || b.colorRgb;
+  b.align = els.edAlign.value;
+  b.visible = els.edVisible.checked;
+  var el = els.layerOverlay.querySelector('.layer[data-block-id="' + b.id + '"]');
+  if (el){
+    positionLayer(el, b);
+    el.style.setProperty('--lay-color', colorHex(b.colorRgb));
+    el.style.setProperty('--lay-align', alignCss(b.align));
+    el.classList.toggle('off', b.visible === false);
+    // 面板编辑期间显示覆盖层文字（实时预览），重绘返回后由 renderOverlay 重建并隐藏
+    el.classList.add('dragging');
+    var span = el.querySelector('.lay-text');
+    if (span) span.textContent = b.text || '（空）';
+    var scale = overlayScale();
+    if (scale) el.style.fontSize = Math.max(8, (b.fontSize || 12) * scale) + 'px';
+  }
+  markDirty(b.id);
+  scheduleApply();
+}
+
+els.edText.addEventListener('input', panelChanged);
+els.edSize.addEventListener('input', panelChanged);
+els.edColor.addEventListener('input', panelChanged);
+els.edAlign.addEventListener('change', panelChanged);
+els.edVisible.addEventListener('change', panelChanged);
+
+/* 恢复自动排版：回到服务端最近一次确认的状态（改回原值等于撤销） */
+els.edReset.addEventListener('click', function(){
+  var b = findBlock(state.selectedId);
+  if (!b) return;
+  var s = null;
+  state.serverBlocks.forEach(function(x){ if (x.id === b.id) s = x; });
+  if (!s) return;
+  b.text = s.text; b.fontSize = s.fontSize; b.colorRgb = s.colorRgb;
+  b.align = s.align; b.visible = s.visible; b.x = s.x; b.y = s.y;
+  fillEditor(b);
+  renderOverlay();
+  markDirty(b.id);
+  scheduleApply();
+  toast('已恢复自动排版');
+});
+
+/* 隐藏文本框：该区域回退为已擦除的底图 */
+els.edDelete.addEventListener('click', function(){
+  var b = findBlock(state.selectedId);
+  if (!b) return;
+  b.visible = false;
+  els.edVisible.checked = false;
+  var el = els.layerOverlay.querySelector('.layer[data-block-id="' + b.id + '"]');
+  if (el) el.classList.add('off');
+  markDirty(b.id);
+  applyNow();
+});
+
+els.edApplyBtn.addEventListener('click', function(){ applyNow(); });
+
+function markDirty(id){ state.dirtyIds[id] = true; }
+
+/* 提交补丁重绘：改动立即提交（无防抖）；请求在途时的新改动排队，在途完成后自动补发 */
+function scheduleApply(){
+  if (state.applying){ state.applyQueued = true; return; }
+  applyNow();
+}
+
+/* 只发被改过的块，成功后同步服务端回写的块（含实际字号） */
+function applyNow(){
+  if (!state.editId) return;
+  if (state.applying) { scheduleApply(); return; }
+  var patches = [];
+  state.blocks.forEach(function(b){
+    if (!state.dirtyIds[b.id]) return;
+    patches.push({
+      id:b.id,
+      text:b.text,
+      fontSize:Math.round((b.fontSize || 12) * 10) / 10,
+      visible:b.visible !== false,
+      x:Math.round(b.x), y:Math.round(b.y),
+      width:Math.round(b.width), height:Math.round(b.height),
+      rotation:Math.round((b.rotation || 0) * 10) / 10,
+      colorRgb:((b.colorRgb || 0x1c2333) & 0xFFFFFF),
+      align:String(b.align || 'LEFT').toUpperCase()
+    });
+  });
+  if (!patches.length) return;
+  // 快照本次提交的脏块：请求在途期间的新改动不会被误清，完成后由排队机制补发
+  var dirtySnapshot = Object.keys(state.dirtyIds);
+  state.applying = true;
+  safeFetch('/api/edits/' + state.editId + '/render', {
+    method:'POST',
+    headers:{ 'Content-Type':'application/json' },
+    body:JSON.stringify({ blocks:patches })
+  }).then(function(r){
+    return r.json().then(function(data){ return { ok:r.ok, status:r.status, data:data }; });
+  }).then(function(res){
+    state.applying = false;
+    if (!res.ok) throw friendlyError(res.data, res.status);
+    dirtySnapshot.forEach(function(id){ delete state.dirtyIds[id]; });
+    state.result = Object.assign({}, state.result, { image:res.data.image });
+    setImgSrc(els.baseImg, res.data.image || '', 'result');
+    if (res.data.blocks && res.data.blocks.length){
+      state.serverBlocks = res.data.blocks.map(function(b){ return Object.assign({}, b); });
+      // 服务端回写的块（含实际字号）为基准，但保留本地未提交的面板输入
+      state.blocks = res.data.blocks.map(function(nb){
+        var local = findBlock(nb.id);
+        var merged = Object.assign({}, nb);
+        if (local){
+          merged.text = local.text;
+          merged.visible = local.visible !== false;
+          merged.colorRgb = local.colorRgb;
+          merged.align = local.align;
+          merged.x = local.x; merged.y = local.y;
+          merged.width = local.width; merged.height = local.height;
+          merged.rotation = local.rotation;
+          if (dirtySnapshot.indexOf(nb.id) >= 0) merged.fontSize = local.fontSize;
+        }
+        return merged;
+      });
+      renderOverlay();
+      if (state.selectedId && findBlock(state.selectedId)) fillEditor(findBlock(state.selectedId));
+    }
+    // 在途期间有新改动：立即补发（无防抖）
+    if (state.applyQueued){ state.applyQueued = false; applyNow(); }
+  }).catch(function(e){
+    state.applying = false;
+    state.applyQueued = false;
+    toast('重新生成失败：' + e.message);
+  });
+}
+
+/* ---------------- 下载 ---------------- */
+
+els.downloadBtn.addEventListener('click', function(){
+  if (state.phase !== State.DONE || !state.result) return;
+  var go = function(){
+    fetch(state.result.image).then(function(r){
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.blob();
+    }).then(function(blob){
+      triggerDownload(blob, defaultName('png'));
+      toast('已开始下载译文');
+    }).catch(function(e){ toast('下载失败：' + e.message); });
+  };
+  // 有未提交的修改：先等重绘落盘再下载（最多等 5 秒），保证拿到最新内容
+  if (Object.keys(state.dirtyIds).length && state.editId){
+    applyNow();
+    var waited = 0;
+    var wait = setInterval(function(){
+      waited += 150;
+      if ((!state.applying && !Object.keys(state.dirtyIds).length) || waited >= 5000){
+        clearInterval(wait); go();
+      }
+    }, 150);
+  } else {
+    go();
+  }
+});
+
+els.cleanBtn.addEventListener('click', function(){
+  if (!state.editId) return;
+  fetch('/api/edits/' + state.editId + '/base').then(function(r){
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.blob();
+  }).then(function(blob){
+    var name = defaultName('png').replace(/\.png$/, '') + '-底图.png';
+    triggerDownload(blob, name);
+    toast('已开始下载底图');
+  }).catch(function(e){ toast('下载底图失败：' + e.message); });
+});
+
+/* ---------------- 启动 ---------------- */
+
+loadConfig();
+apply();   // 启动即按初始状态（IDLE）刷新一次 UI：隐藏文字图层右栏等
+
+})();
+</script>
 </body>
 </html>

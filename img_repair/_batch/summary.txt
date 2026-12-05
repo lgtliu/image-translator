@@ -1,0 +1,26 @@
+详情-1.dbca0acbef.jpg | DAMAGED  lines= 9 warn=15 score=0.94 {'纹理抹平': 6, '擦除残留': 1} | 14s
+详情-10.6567abbd85.jpg | DAMAGED  lines=15 warn=25 score=1.00 {'纹理抹平': 2, '擦除残留': 5} | 21s
+详情-11.b6bef82ee3.jpg | DAMAGED  lines=19 warn=22 score=1.00 {'擦除残留': 1} | 22s
+详情-12.0e2173a94d.jpg | ok       lines= 6 warn=6 score=0.00 {} | 8s
+详情-13.5e1ce8b886.jpg | DAMAGED  lines=19 warn=19 score=0.99 {'纹理抹平': 2} | 24s
+详情-14.1368df6643.jpg | DAMAGED  lines=12 warn=12 score=0.81 {'纹理抹平': 3} | 20s
+详情-15.e5e6a62517.jpg | DAMAGED  lines= 7 warn=6 score=1.00 {'纹理抹平': 1, '亮度断层': 1} | 32s
+详情-16.e92fd73886.jpg | DAMAGED  lines= 9 warn=8 score=1.00 {'纹理抹平': 1} | 7s
+详情-17.8adff32ff9.jpg | DAMAGED  lines= 6 warn=6 score=0.85 {'纹理抹平': 3} | 5s
+详情-18.489e8dd3b3.jpg | DAMAGED  lines= 5 warn=4 score=0.87 {'纹理抹平': 2} | 4s
+详情-19.e4afb5f773.jpg | DAMAGED  lines= 3 warn=3 score=0.87 {'纹理抹平': 1} | 7s
+详情-2.de7a16c117.jpg | DAMAGED  lines= 3 warn=7 score=0.86 {'纹理抹平': 2} | 25s
+详情-20.fd002cac4f.jpg | ok       lines= 2 warn=2 score=0.00 {} | 3s
+详情-21.6821e32729.jpg | ok       lines= 2 warn=2 score=0.00 {} | 3s
+详情-22.f5225cb48b.jpg | DAMAGED  lines= 5 warn=8 score=1.00 {'纹理抹平': 2, '擦除残留': 1} | 12s
+详情-23.7ca192fd87.jpg | DAMAGED  lines=14 warn=16 score=0.99 {'纹理抹平': 4} | 11s
+详情-24.921735866d.jpg | DAMAGED  lines=18 warn=21 score=0.72 {'纹理抹平': 1, '擦除残留': 1} | 14s
+详情-25.f8f2787cb2.jpg | ok       lines= 6 warn=5 score=0.00 {} | 4s
+详情-26.5fe9b718b4.jpg | DAMAGED  lines=21 warn=29 score=1.00 {'纹理抹平': 5, '亮度断层': 1, '擦除残留': 1} | 53s
+详情-3.f9ef66fbbd.jpg | DAMAGED  lines= 7 warn=11 score=1.00 {'纹理抹平': 3, '亮度断层': 1} | 7s
+详情-4.85d26e4ad1.jpg | DAMAGED  lines= 2 warn=5 score=1.00 {'纹理抹平': 3} | 6s
+详情-5.0b16f06e60.jpg | DAMAGED  lines= 2 warn=3 score=0.76 {'纹理抹平': 1} | 8s
+详情-6.72f5f2face.jpg | DAMAGED  lines= 3 warn=4 score=0.89 {'纹理抹平': 1} | 7s
+详情-7.f3a34add0b.jpg | ok       lines= 3 warn=3 score=0.00 {} | 8s
+详情-8.67067675d1.jpg | ok       lines= 2 warn=1 score=0.00 {} | 8s
+详情-9.20ebebe176.jpg | DAMAGED  lines= 6 warn=7 score=0.92 {'纹理抹平': 1} | 7s

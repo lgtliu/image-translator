@@ -40,4 +40,7 @@ build/
 /.workbuddy/
 /.screenshots/
 /.awb/
+.venv-ocr/
+third_party/
+cp.txt
 *.class

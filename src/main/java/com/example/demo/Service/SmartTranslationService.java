@@ -173,4 +173,9 @@ public class SmartTranslationService implements TranslationService {
         }
         return isCloudConfigured() ? "云端模型 (" + properties.getCloudModel() + ")" : "内置示例词典";
     }
+
+    @Override
+    public String engineLabel() {
+        return configuredEngineName();
+    }
 }
